@@ -1,5 +1,28 @@
 # 変更履歴
 
+## 0.3.0 — 2026-11-30
+
+### 変更点
+
+- ログインから外部ブラウザと CDP への依存を撤去した。`tbx login` の既定は端末に QR コードを表示する方式になり、スマホの TeraBox 公式アプリで読み取って承認すると `ndus` を受け取る。`crates/terabox-cli/src/cdp.rs`（437 行）を削除し、ブラウザ探索・自動起動・CDP 診断をすべて外した。
+- `tbx login` の引数から `--cdp-url`（環境変数 `TBX_CDP_URL`）、`--port`、`--profile` を撤去した。`--cdp-url` を渡すと clap が未知の引数として拒否する。
+- `tbx doctor` のブラウザ検出と CDP 疎通の診断を、QR ログイン API の疎通確認へ置き換えた。`GET https://www.terabox.com/login` から `browserid` Cookie と `pcftoken` を取得できるかだけを見る。QR の発行はしない（診断に副作用を増やさない）。
+- 依存から `open`、`tokio-tungstenite`、`futures-util`、`regex` を外した（`regex` は `tracing-subscriber` 経由で推移的に残る）。CDP 専用だった `examples/grab_session.rs` も削除した。
+- ログインページのトークン抽出を `crates/terabox-core/src/qrlogin.rs` へ集約し、CLI 側はその API を呼ぶだけにした。`ndus` は `Debug` で値を伏せ、ログ・エラー・標準出力に出さない方針を維持している。
+
+### 新機能
+
+- 純 HTTP の QR ログインを追加した。`/passport/qrcode/get` で QR（PNG の data URI）・`uuid`・`seq` を取得し、`/passport/qrcode/login` をポーリングして承認を待つ。サーバは 1 回のポーリングを約 25 秒保持し、未スキャン時は `code 39` を返す。
+- QR 画像を端末へ直接描画する処理を追加した。PNG を `png` クレートでデコードし、暗点の外接矩形と左上の位置検出パターン幅（7 モジュール）から格子を導出して、Unicode 半ブロック `▀` と ANSI 色で描く。前景と背景を明示するため、暗色の端末でも反転しない。GUI も画像ビューアも要らない。
+- ヘッドレス環境向けの非対話経路は維持した。`--paste`、`--ndus-stdin`、`--ndus-file`、`TBX_NDUS`（任意で `TBX_JS_TOKEN`）で `ndus` を直接渡せる。QR を端末に出せない CI ではこちらを使う。
+
+### 注意点
+
+- QR の発行とポーリングは実測済みだが、スマホの公式アプリで実際に承認して `ndus` を受け取る往復は未検証です。承認完了までの経路は Web フロントエンドの実装と応答の形に基づいており、実機の操作を通した確認が残っています。
+- `/passport/qrcode/get` に必要なのは `browserid` と `pcftoken` だけでした（Cookie 不要、`jsToken` と `dp-logid` も不要）。ただしこれは 2026-11-30 時点の実測であり、非公開 API のため予告なく変わります。`tbx doctor` が入口の取得可否を検知しますが、先方の仕様変更そのものは防げません。
+- ポーリングの打ち切りは 12 回（約 5 分）です。承認されないまま放置すると、この上限で明示的に失敗します。`seq` の連番検証の有無、25 秒より長い保持の有無は未確定です。
+- この版から `--cdp-url` と `TBX_CDP_URL` は使えません。既存の自動化で CDP 経由の取り込みを使っていた場合は、`--paste --ndus-stdin` などの非対話経路へ移してください。
+
 ## 0.2.7 — 2026-11-20
 
 ### 変更点
