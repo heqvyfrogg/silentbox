@@ -48,6 +48,8 @@ jobs:
           key: windows-msvc
       - name: ビルド
         run: cargo build --release -p terabox-cli --features winfsp-backend,crypt --target x86_64-pc-windows-msvc
+      - name: ランチャーをビルド
+        run: cargo build --release -p terabox-launch --target x86_64-pc-windows-msvc
       - name: NSIS を用意
         shell: pwsh
         run: |
@@ -75,13 +77,15 @@ jobs:
         shell: pwsh
         run: |
           $bin = (Resolve-Path "target\x86_64-pc-windows-msvc\release\tbx.exe").Path
+          $launcher = (Resolve-Path "target\x86_64-pc-windows-msvc\release\tbxlaunch.exe").Path
           New-Item -ItemType Directory -Force -Path "installer-input" | Out-Null
           Copy-Item $bin "installer-input\tbx.exe" -Force
+          Copy-Item $launcher "installer-input\tbxlaunch.exe" -Force
           Push-Location install
           $mk = "C:\Program Files (x86)\NSIS\makensis.exe"
           if (-not (Test-Path $mk)) { $mk = "C:\Program Files\NSIS\makensis.exe" }
           # VIProductVersion は 4 桁数値のみ。表示名は 0.0.0-ci、版情報は 0.0.0.0。
-          & $mk /DVERSION=0.0.0-ci /DVERSION4=0.0.0.0 /DEXE=..\installer-input\tbx.exe installer.nsi
+          & $mk /DVERSION=0.0.0-ci /DVERSION4=0.0.0.0 /DEXE=..\installer-input\tbx.exe /DLAUNCHER=..\installer-input\tbxlaunch.exe installer.nsi
           Pop-Location
           if (-not (Test-Path "tbx-0.0.0-ci-setup.exe")) { throw "インストーラができていません" }
           # 文字化けの再発防止: 生成物に UTF-8 の日本語がそのまま入っているか、
@@ -93,6 +97,8 @@ jobs:
         run: |
           & 7z l tbx-0.0.0-ci-setup.exe | Select-String -Pattern "tbx.exe" -Quiet
           if (-not $?) { throw "tbx.exe が入っていません" }
+          & 7z l tbx-0.0.0-ci-setup.exe | Select-String -Pattern "tbxlaunch.exe" -Quiet
+          if (-not $?) { throw "tbxlaunch.exe が入っていません" }
           & 7z l tbx-0.0.0-ci-setup.exe | Select-String -Pattern "winfsp.msi" -Quiet
           if (-not $?) { throw "winfsp.msi が入っていません" }
       - name: 文字化けの再現チェック（BOM 必須）

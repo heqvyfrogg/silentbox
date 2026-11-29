@@ -36,6 +36,9 @@ Unicode true
 !ifndef EXE
   !error "EXE を指定してください（/DEXE=path）"
 !endif
+!ifndef LAUNCHER
+  !define LAUNCHER "tbxlaunch.exe"
+!endif
 !ifndef WINFSP_MSI
   !define WINFSP_MSI "winfsp.msi"
 !endif
@@ -44,6 +47,8 @@ Unicode true
 !define APP_DISPLAY "silentbox (tbx)"
 !define APP_PUBLISHER "heqvyfrogg"
 !define APP_EXE "tbx.exe"
+; コンソールを持たないランチャー。Run キーにはこちらを登録する。
+!define APP_LAUNCHER "tbxlaunch.exe"
 !define APP_KEY "Software\silentbox"
 
 Name "${APP_DISPLAY} ${VERSION}"
@@ -83,6 +88,7 @@ Section "本体（必須）" SEC_CORE
   ; tbx-installer-input.exe のまま入り、アンインストーラの削除対象とも
   ; 食い違う。実測で確認）。
   File /oname=${APP_EXE} "${EXE}"
+  File /oname=${APP_LAUNCHER} "${LAUNCHER}"
   File /oname=README.md "..\README.md"
   File /oname=CHANGELOG.md "..\CHANGELOG.md"
   SetOutPath "$INSTDIR\docs"
@@ -197,8 +203,10 @@ SectionEnd
 ; ---- 自動起動（任意・既定で未選択） ----
 Section /o "PC 起動時に自動でマウント" SEC_AUTOSTART
   WriteRegStr HKCU "${APP_KEY}" "AutoStart" "1"
+  ; 登録するのはコンソール無しのランチャー。`tbx.exe` を直接登録すると
+  ; 再起動時にコンソールウィンドウが出て、閉じるとマウントが外れる（実測）。
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "silentbox" \
-    '"$INSTDIR\${APP_EXE}" mount T:'
+    '"$INSTDIR\${APP_LAUNCHER}" mount T:'
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
@@ -216,6 +224,7 @@ Section "Uninstall"
 
   ; 名前は `APP_EXE` と一致させる（片方だけ直すと消し忘れる）。
   Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\${APP_LAUNCHER}"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\CHANGELOG.md"
   Delete "$INSTDIR\docs\limitations.md"

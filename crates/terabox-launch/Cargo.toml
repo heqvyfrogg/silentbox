@@ -1,0 +1,13 @@
+[package]
+name = "terabox-launch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "tbx をコンソール無しで起動する Windows 用ランチャー"
+
+[[bin]]
+name = "tbxlaunch"
+path = "src/main.rs"
+
+[dependencies]

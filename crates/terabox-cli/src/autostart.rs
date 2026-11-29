@@ -14,6 +14,31 @@ use std::path::PathBuf;
 /// 自動実行の登録名。
 const ENTRY_NAME: &str = "silentbox";
 
+/// 切り離し起動用ランチャーの名前（Windows）。
+///
+/// `tbx` はコンソールアプリなので、`Run` キーから直接起動すると `conhost.exe`
+/// がコンソールウィンドウを表示する。そのウィンドウを閉じると `tbx` も終わり、
+/// マウントが外れる（実測）。GUI サブシステムのランチャーを挟むと、コンソールが
+/// 作られず、ウィンドウを閉じる操作も無くなる。
+#[cfg(windows)]
+const LAUNCHER_NAME: &str = "tbxlaunch.exe";
+
+/// 登録する実行ファイルを決める（Windows はランチャーがあればランチャー）。
+///
+/// ランチャーが無い環境（旧版からのアップグレード中途など）では `tbx` を
+/// 直接登録する。呼び出し側が登録内容を表示するので、利用者はどちらが
+/// 登録されたかを確認できる。
+fn autostart_exe(exe: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let launcher = exe.with_file_name(LAUNCHER_NAME);
+        if launcher.is_file() {
+            return launcher;
+        }
+    }
+    exe
+}
+
 /// 状態。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -171,6 +196,7 @@ fn unit_text(exe: &std::path::Path, target: &str, crypt: bool) -> String {
 pub fn enable(target: &str, crypt: bool) -> Result<String, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("実行ファイルの位置を特定できません: {e}"))?;
+    let exe = autostart_exe(exe);
     let command = command_line(&exe, target, crypt);
 
     #[cfg(windows)]

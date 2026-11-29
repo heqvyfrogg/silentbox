@@ -5,6 +5,7 @@ members = [
     "crates/terabox-cli",
     "crates/terabox-tui",
     "crates/terabox-mount",
+    "crates/terabox-launch",
 ]
 
 [workspace.package]

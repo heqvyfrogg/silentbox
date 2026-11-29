@@ -2925,6 +2925,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "terabox-launch"
+version = "0.3.0"
+
+[[package]]
 name = "terabox-mount"
 version = "0.3.0"
 dependencies = [
