@@ -189,6 +189,13 @@ tbx autostart disable
 暗号化を有効にしている場合は、`--crypt` を付けなくても暗号化付きで登録する
 （平文で生えると意図と違うため）。
 
+Windows では `tbx.exe` ではなく、同梱のコンソール無しランチャー
+`tbxlaunch.exe` を登録する。`tbx.exe` はコンソールアプリなので、`Run` キーから
+直接起動するとコンソールウィンドウが出て、それを閉じるとマウントも止まる。
+ランチャーは画面に何も出さず、`tbx` を切り離して起動してすぐ終わる。
+ランチャーが起動直後に失敗した場合は
+`%LOCALAPPDATA%\silentbox\launcher.log` に理由が残る。
+
 ## インストール
 
 - Windows: Release の `tbx-<version>-setup.exe`。管理者権限は不要で

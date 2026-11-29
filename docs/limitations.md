@@ -263,6 +263,13 @@ Debian 13（`6.12.113+deb13-amd64`）実機で `tbx mount ~/mnt --mode fuse` を
 
 - Windows: HKCU の `Run` キーへ `"<exe>" mount T:` を書く。`reg query` で
   登録・削除を確認済み。
+- Windows の `Run` キーには、`tbx.exe` ではなく同梱の `tbxlaunch.exe` を登録する。
+  0.3.1 で判明した不具合（再起動時にコンソールウィンドウが出て、閉じると
+  マウントが外れる）の修正。`tbx.exe` は PE サブシステムが Console なので、
+  `Run` から直接起動すると OS が `conhost.exe` を起こして窓を作る。ランチャーは
+  GUI サブシステムで、`DETACHED_PROCESS` 付きで `tbx` を起動し、自分は数秒後に
+  終了する。実測: ランチャー経由では窓が 0 枚、マウント担当 `tbx` の親に
+  `conhost.exe` がいない。
 - Linux: `systemd --user` のユニット。`daemon-reload` を省くと
   `Unit silentbox.service does not exist` で失敗する（実測 → 修正）。
 - **独自の `XDG_CONFIG_HOME`**: `systemd --user` は起動時の値を固定して持つため、
