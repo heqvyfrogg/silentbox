@@ -22,3 +22,6 @@ Thumbs.db
 # ローカルでビルドしたインストーラ（Release では CI が作る）
 tbx-*-setup.exe
 installer-input/
+
+# 解析・調査の作業用ファイル（ログや成果物を誤ってコミットしない）
+/tmp/

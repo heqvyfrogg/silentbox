@@ -29,7 +29,7 @@ CLI と TUI と OS ネイティブのマウントを同じコアから提供す�
 | 用途 | 必須 | 備考 |
 |---|---|---|
 | ビルド | Rust 1.90 以降 | 実測は 1.96.0（Windows）。1.82 では依存が解けない |
-| ログイン | Chrome 系ブラウザ | CDP を話せる必要がある。Firefox は不可 |
+| ログイン | スマホの TeraBox アプリ | 端末に QR を表示し、アプリで読み取って承認する。PC 側にブラウザは要らない |
 | Windows のマウント | WinFsp 2.x | 無い場合は WebDAV モードで動く |
 | Windows のビルド | MSVC ターゲット | `windows-gnu` では `winfsp-sys` が失敗する |
 | Linux のマウント | `fuse3`（`fusermount3`）と `/dev/fuse` | カーネル側の FUSE も必要 |
@@ -62,14 +62,13 @@ cargo build --release -p terabox-cli --target x86_64-unknown-linux-musl
 ## 使い方
 
 ```bash
-tbx login                       # ブラウザが開く。ログインすると自動で閉じる
-tbx login --cdp-url http://127.0.0.1:9222  # 起動済み Chromium から取得（ヘッドレス向け）
+tbx login                       # 端末に QR を表示。スマホのアプリで承認すると完了する
 cat ndus.txt | tbx login --paste --ndus-stdin  # 標準入力から非対話で取り込む
 tbx login --name work           # 2 つ目以降のアカウントを追加
 tbx accounts                    # 登録済みの一覧（* が既定、> が使用中）
 tbx use work                    # 既定を切り替え
 tbx --account work ls /         # この 1 回だけ別アカウントで
-tbx doctor                      # 環境・TLS/CA・CDP・プロキシ・接続の診断
+tbx doctor                      # 環境・TLS/CA・QR ログイン API・プロキシ・接続の診断
 tbx ls /                        # 一覧
 tbx quota                       # 容量・無料枠の内訳・期限
 tbx get "/a/b.bin" -o ./dl      # 分割ダウンロード（中断しても再実行で再開）
@@ -100,7 +99,7 @@ WebDAV モードでは、エクスプローラーからの作成・名前変更�
   `secrets/<名前>.json` に 0600 で自動フォールバック保存し、警告と保存先を出す。
   `--store file` / `TBX_STORE=file` で明示指定、`--store keyring` で強制もできる。
   権限が緩いファイルは読む前に拒否する。
-- GUI なしの Linux サーバー / VM での運用手順（CDP 接続、非対話取り込み、
+- GUI なしの Linux サーバー / VM での運用手順（QR の端末表示、非対話取り込み、
   `SSL_CERT_FILE` によるカスタム CA、プロキシ診断）は `docs/headless.md` にある。
 - 台帳は `state-<名前>.db` に分かれる。アカウントを跨いでレジューム状態が
   混ざらない。

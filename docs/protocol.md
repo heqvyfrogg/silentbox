@@ -161,24 +161,39 @@ Cookie: ndus=<セッションID>; PANWEB=1
 **エンドポイント自体は存在する**ことが確認できた。`/api/create`,
 `/api/recycle/*`, `/share/transfer` も同様に存在を確認済み。
 
-### 3.3 QR ログインは未検証
+### 3.3 QR ログイン（実測で確定）
 
-`com.dubox.drive.login.zxing.QrCodeLoginService` と
-`OauthCheckQrcodeResponse` / `QrCodeInfoResponse` の存在は確認したが、
-匿名で `/passport/qrcode/...` を叩くと 404 になる。認証済み状態や
-適切なパラメータが必要で、**エンドポイントの完全な形は特定できていない**。
-本クライアントは QR ログインを実装しない。
+`com.dubox.drive.login.zxing.QrCodeLoginService` と `IQrCodeApi` が存在し、
+APK 側は `/passport/qrcode/info`・`/passport/qrcode/confirm` を使う。
+一方 **Web 版は別系統で、`/passport/qrcode/get` と `/passport/qrcode/login`
+の 2 本だけ**を使う。2026-11-30 に実測した Web 版の手順は次のとおり。
+
+1. `GET https://www.terabox.com/login` で `browserid`（Cookie）と
+   `pcftoken`（HTML 内の `"pcftoken":"..."`）を得る。
+2. `POST /passport/qrcode/get?app_id=250528&web=1&channel=dubox&clienttype=0`
+   body `client=web&pass_version=2.8&lang=en&clientfrom=h5&pcftoken=...&browserid=...`
+   → `{"code":0,"data":{"qrcode":"data:image/png;base64,...","seq":<int>,"uuid":"..."}}`
+   実測で必須なのは `browserid` と `pcftoken` だけ。Cookie なしでも `code 0`。
+   `jsToken` と `dp-logid` は不要。
+3. `POST /passport/qrcode/login?...` に `uuid`・`seq+1`・`step=0` を足して送る。
+   サーバは約 25 秒ホールドし、未スキャンは `{"code":39,"msg":"login timeout"}`。
+   `code 0` かつ応答 `step 0` はスキャン済み、`step 1` で成功し、
+   **`ndus` が応答 JSON のトップレベル**に返る。
+
+実測値: QR PNG は 430×430 px・静穏帯 10 px・41 モジュール（version 6）。
+`/passport/qrcode/login` のホールドは 25,084 ms と 25,092 ms の 2 標本。
+`seq` を +1 せずに送る検証、より長いホールドの有無は未実施。
 
 ### 3.4 本クライアントが採る方式
 
-1. Chrome / Edge を `--remote-debugging-port` + 専用 `--user-data-dir` で起動。
-2. 利用者が通常のログインを完了する。
-3. CDP の `Network.getAllCookies` で `ndus` を読む。
-4. 同じ Cookie で `/main` を取得し `jsToken` / `bdstoken` を得る。
-5. Windows 資格情報マネージャへ保存（平文ファイルには書かない）。
+1. `tbx login` が上の 2 本を叩き、QR PNG を端末へ半ブロックで描画する。
+2. 利用者がスマホの公式アプリで読み取り・承認する。
+3. `code 0` + `step 1` の応答から `ndus` を取り、同じ Cookie で `/main` を
+   取得して `jsToken` / `bdstoken` を得る。
+4. Windows 資格情報マネージャへ保存（平文ファイルには書かない）。
 
-専用プロファイルなので利用者の常用ブラウザには触れない。CDP が使えない環境では
-`--paste` で `ndus` を手入力する経路に落ちる。
+ブラウザも CDP も使わない。非対話環境では `--paste --ndus-stdin` などの
+取り込み経路で `ndus` を直接渡せる。
 
 ## 4. データ構造（観測）
 
@@ -227,7 +242,6 @@ regionDomainPrefix`。`ndus` がログイン応答に直接含まれることを
 
 - `/api/streaming`（署名必須）
 - `/share/streaming`（署名必須）
-- QR ログイン（エンドポイント未特定）
 - アプリ固有の暗号化・署名（`libdubox-security.so`）
 - 広告・分析 SDK（そもそも組み込まない）
 

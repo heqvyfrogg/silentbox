@@ -56,9 +56,9 @@ PATH に追加する。無いと起動時に 1285 で落ちる。
 ## 操作
 
 ```powershell
-tbx login                # 専用プロファイルの Chrome/Edge を開いて Cookie を取る
-tbx login --paste        # ブラウザが使えない環境向け
-tbx doctor               # 設定・セッション・API・プレーヤ・ブラウザ・WinFsp
+tbx login                # 端末に QR を描画。スマホの公式アプリで承認すると ndus を取得する
+tbx login --paste        # 端末に QR を出せない環境向け（--ndus-stdin / --ndus-file / TBX_NDUS）
+tbx doctor               # 設定・セッション・API・プレーヤ・QR ログイン API・WinFsp
 tbx ls / --long
 tbx quota
 tbx get "/path/file.bin" -o D:\Downloads --conn 4

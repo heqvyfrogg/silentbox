@@ -36,22 +36,9 @@ export TBX_STORE=file
 
 ## 3. 非対話ログイン（シェル履歴に `ndus` を残さない方法）
 
-GUI ディスプレイが無い環境では、`tbx login` はブラウザを起動せず非対話手段を案内して終了します。次のいずれかを使います。
+GUI が無い環境でも既定の `tbx login` は動きます。端末に QR コードを出し、スマホの TeraBox アプリで読み取って承認するだけです（外部ブラウザも GUI も要りません）。端末に QR を出せない環境（CI・自動化）では次のいずれかを使います。
 
-### 方法 A: 起動済み Chromium の CDP から取得する
-
-既に起動しているヘッドレス Chromium（またはリモートデバッグ有効の Chromium）へ接続し、`ndus` Cookie を取り込みます。接続先のブラウザは閉じません。
-
-```bash
-tbx login --cdp-url http://127.0.0.1:9222
-# または環境変数で指定
-export TBX_CDP_URL=http://127.0.0.1:9222
-tbx login
-```
-
-`http://...` 指定時は `/json/list` を優先し、ページターゲットが無い場合は `/json/version`（ブラウザレベル）と `Storage.getCookies` へフォールバックします。`ws://...` を直接渡すこともできます。ループバック（`127.0.0.1` / `localhost` / `::1`）宛ての CDP 通信は `HTTP_PROXY` / `HTTPS_PROXY` を自動でバイパスします。
-
-### 方法 B: 標準入力パイプから取り込む（`--ndus-stdin`）
+### 方法 A: 保存済みの `ndus` を標準入力パイプから取り込む（`--ndus-stdin`）
 
 ```bash
 # ファイルやシークレットマネージャの出力をそのまま渡す
@@ -60,7 +47,7 @@ cat /run/secrets/terabox_ndus | tbx login --paste --ndus-stdin
 
 `ndus` の素の値だけでなく、`ndus=<value>` や `Cookie: PANWEB=1; ndus=<value>` 形式も受け付けます。入力値自体は stdout・stderr・ログ・JSON 出力に出ません。
 
-### 方法 C: ファイルまたは環境変数から取り込む
+### 方法 B: ファイルまたは環境変数から取り込む
 
 ```bash
 # 0600 ファイルから読み込み、取り込み後に元ファイルを削除
@@ -95,7 +82,7 @@ tbx ls /
   export SSL_CERT_FILE=/path/to/ca-bundle.pem
   ```
 - Linux では `SSL_CERT_DIR` も OS ネイティブ CA 読み込み経路から参照されます。
-- プロキシは標準の環境変数（`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` と小文字版）に従います。ローカル CDP（`127.0.0.1` 等）はプロキシを通しません。
+- プロキシは標準の環境変数（`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` と小文字版）に従います。
 
 ## 5. 環境診断（`tbx doctor`）
 
@@ -103,7 +90,7 @@ tbx ls /
 
 ```bash
 tbx doctor
-tbx doctor --cdp-url http://127.0.0.1:9222 --json
+tbx doctor --json
 ```
 
 次の項目を一度に確認できます。
@@ -112,5 +99,5 @@ tbx doctor --cdp-url http://127.0.0.1:9222 --json
 - **秘密ストア**: キーリング・D-Bus の状態、`TBX_STORE`、自動フォールバックの有無
 - **TLS / CA**: `SSL_CERT_FILE` / `SSL_CERT_DIR` の読取結果・証明書件数と、`base_url` への実 HTTPS 疎通結果
 - **プロキシ**: 設定されているプロキシ環境変数（URL 内の認証情報は `***@` でマスク）
-- **CDP**: 指定（または既定 `http://127.0.0.1:9222`）の Chromium デバッグポート到達性
+- **QR ログイン API**: `https://www.terabox.com/login` から `browserid` Cookie と `pcftoken` を取得できるか（QR の発行はしない）
 - **セッション / API**: 保存済みアカウントと `/api/list`・`/api/quota` の応答
