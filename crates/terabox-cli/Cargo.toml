@@ -28,13 +28,9 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 dirs.workspace = true
-open = "5"
 rpassword = "7"
 chrono.workspace = true
 urlencoding.workspace = true
-tokio-tungstenite = "0.24"
-futures-util = "0.3"
-regex = "1"
 
 # 資格情報ストアは OS ごとにバックエンドが違う。musl では D-Bus の
 # 静的リンクが現実的でないため積まない（`--store file` を使う）。

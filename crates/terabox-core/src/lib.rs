@@ -16,6 +16,7 @@ pub mod error;
 pub mod http;
 pub mod models;
 pub mod percent;
+pub mod qrlogin;
 pub mod session;
 pub mod store;
 pub mod transfer;

@@ -27,6 +27,8 @@ dirs.workspace = true
 rusqlite.workspace = true
 rand.workspace = true
 tracing.workspace = true
+# QR ログインの PNG を自前で格子化するため（decode/encode を内部で解決）。
+png = "0.18"
 
 # 暗号化 VFS（rclone crypt 互換）。既定では含めない。
 aes = { workspace = true, optional = true }

@@ -1,198 +1,161 @@
-//! ブラウザ・CDP・非対話貼り付けを使ったログイン。
+//! QR コードと非対話貼り付けを使ったログイン。
 //!
-//! 手順（GUI ブラウザ起動モード）:
-//! 1. Chrome か Edge を、専用のユーザーデータディレクトリ + リモートデバッグ
-//!    ポート付きで起動する。既存プロファイルには触れない。
-//! 2. TeraBox のログイン画面を開く。
-//! 3. 利用者が通常の手順でログインする。
-//! 4. CDP で `ndus` Cookie を読み取る。
-//! 5. 同じ Cookie で `/main` を取得し、`jsToken` / `bdstoken` を得る。
-//! 6. ブラウザを閉じる。
+//! 既定の経路は QR コード。端末に QR を表示し、スマホの TeraBox アプリで
+//! 読み取り・承認すると、サーバがトップレベルの `ndus` を返す。受け取った
+//! `ndus` で `/main` を読み直し、`jsToken` / `bdstoken` を取り出してセッションを
+//! 組み立てる。画像を端末に出すだけで済むため、GUI も外部ブラウザも要らない。
 //!
-//! GUI が無い Linux サーバー / VM ではブラウザを起動せず、起動済み Chromium への
-//! CDP 接続（`--cdp-url`）または非対話貼り付け（`--paste --ndus-stdin` /
-//! `--ndus-file` / `TBX_NDUS`）を使う。推測でログイン済み扱いにはしない。
+//! 非対話環境（サーバー / CI）では `--paste --ndus-stdin` / `--ndus-file` /
+//! `TBX_NDUS` で `ndus` を直接渡せる。推測でログイン済み扱いにはしない。
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use terabox_core::bootstrap::Bootstrap;
+use terabox_core::qrlogin::{self, PollOutcome, QrLogin};
 use terabox_core::{Session, DEFAULT_UA};
 
-use crate::cdp::{self, CdpSession};
-
-/// ログイン画面の URL。
+/// ログイン画面の URL（セッショントークンの取り直しに使う）。
 pub const LOGIN_URL: &str = "https://www.terabox.com/main";
 
-/// ブラウザ起動の結果。
-pub enum BrowserLogin {
-    /// Cookie を取得できた。
-    Success(Session),
-    /// ブラウザは開いたがログインが確認できなかった。
-    NotLoggedIn,
-    /// ブラウザを起動できなかった（理由付き）。貼り付けや CDP 接続へ誘導する。
-    Unavailable(String),
-}
-
-/// 既定の待ち時間。
+/// QR ログインのポーリング上限回数。
 ///
-/// 利用者がログインを終えるまでポーリングする。長すぎても短すぎても
-/// 使い勝手が悪いため、5 分を上限にする。
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+/// `poll()` 1 回はサーバが約 25 秒ホールドするため、12 回で約 5 分。
+/// 承認されないまま端末を占有しないよう、明示的に打ち切る。
+pub const QR_MAX_POLLS: usize = 12;
 
-/// 現在の環境で GUI ブラウザを表示できるか。
+/// QR を表示して承認を待ち、`ndus` が返ったらセッションを組み立てる。
 ///
-/// Linux では `DISPLAY` または `WAYLAND_DISPLAY` のどちらかが非空である必要がある。
-/// Windows / macOS では GUI 環境ありとみなす。
-pub fn has_gui_display() -> bool {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let display = std::env::var("DISPLAY").ok();
-        let wayland = std::env::var("WAYLAND_DISPLAY").ok();
-        has_gui_display_with(display.as_deref(), wayland.as_deref())
-    }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    {
-        true
-    }
-}
+/// `--json` のときは標準出力を機械可読なまま保つため、QR と案内は
+/// 標準エラーへ出す。
+pub async fn login_with_qr(json: bool) -> Result<Session, String> {
+    let (mut qr, ticket) = QrLogin::start()
+        .await
+        .map_err(|e| format!("QR ログインを開始できませんでした: {e}"))?;
 
-/// `DISPLAY` / `WAYLAND_DISPLAY` の値から GUI 有無を判定する純関数（テスト用）。
-#[allow(dead_code)]
-pub fn has_gui_display_with(display: Option<&str>, wayland: Option<&str>) -> bool {
-    let has_x = display.map(|v| !v.trim().is_empty()).unwrap_or(false);
-    let has_w = wayland.map(|v| !v.trim().is_empty()).unwrap_or(false);
-    has_x || has_w
-}
+    let rendered = qrlogin::render_data_uri(&ticket.image_data_uri)
+        .map_err(|e| format!("QR コードを描画できませんでした: {e}"))?;
 
-/// ブラウザを起動してログインを待つ。
-pub async fn login_with_browser(profile_dir: PathBuf, port: u16) -> BrowserLogin {
-    if !has_gui_display() {
-        return BrowserLogin::Unavailable(
-            "GUI ディスプレイ（DISPLAY / WAYLAND_DISPLAY）が見つからないため、ブラウザを起動できません。\n\
-             ヘッドレス環境では次のいずれかでログインしてください:\n\
-               - 起動済み Chromium から取得: `tbx login --cdp-url http://127.0.0.1:9222`\n\
-               - 標準入力から取り込み:       `tbx login --paste --ndus-stdin`\n\
-               - ファイルから取り込み:       `tbx login --paste --ndus-file <path>`\n\
-               - 環境変数から取り込み:       `TBX_NDUS=... tbx login --paste`"
-                .into(),
-        );
-    }
+    emit(json, "スマホの TeraBox アプリで QR を読み取って承認してください。");
+    emit(json, &rendered);
+    emit(
+        json,
+        &format!("（承認を待っています。上限は約 5 分＝{QR_MAX_POLLS} 回）"),
+    );
 
-    let browser = match find_browser() {
-        Some(b) => b,
-        None => {
-            return BrowserLogin::Unavailable(
-                "Chrome / Edge が見つかりませんでした。`tbx login --paste` または `--cdp-url` を使用してください。"
-                    .into(),
-            )
-        }
-    };
-
-    if let Err(e) = std::fs::create_dir_all(&profile_dir) {
-        return BrowserLogin::Unavailable(format!(
-            "ブラウザ用ディレクトリを作れませんでした（{}）: {e}",
-            profile_dir.display()
-        ));
-    }
-
-    // 子プロセスを保持しておき、終了時に落とす。
-    let mut child = match std::process::Command::new(&browser.path)
-        .arg(format!("--remote-debugging-port={port}"))
-        .arg(format!("--user-data-dir={}", profile_dir.display()))
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--disable-features=Translate")
-        .arg(LOGIN_URL)
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return BrowserLogin::Unavailable(format!(
-                "ブラウザを起動できませんでした（{}）: {e}",
-                browser.path.display()
-            ))
-        }
-    };
-
-    println!("ブラウザでログインしてください。完了を検出すると自動で閉じます。");
-    println!("（5 分以内にログインしない場合は終了します）");
-
-    let ready = cdp::wait_for_port(port, Duration::from_secs(30)).await;
-    if !ready {
-        let _ = child.kill();
-        return BrowserLogin::Unavailable(format!(
-            "ブラウザのデバッグポート {port} に接続できませんでした。別のアプリが使用している可能性があります。"
-        ));
-    }
-
-    let deadline = tokio::time::Instant::now() + LOGIN_TIMEOUT;
-    let mut session: Option<Session> = None;
-
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(mut cdp_session) = CdpSession::connect(port).await {
-            match cdp_session.find_cookie("ndus").await {
-                Ok(Some(ndus)) if !ndus.is_empty() => {
-                    // Cookie が取れたら、その Cookie で初期化ページを読み直す。
-                    match fetch_bootstrap(&ndus, DEFAULT_UA).await {
-                        Ok(bootstrap) if bootstrap.logged_in => {
-                            if let Some(s) = Session::from_bootstrap(&ndus, &bootstrap, DEFAULT_UA) {
-                                session = Some(s);
-                                break;
-                            }
-                        }
-                        Ok(_) => {
-                            // Cookie はあるが bdstoken がまだ無い = ログイン処理中。
-                        }
-                        Err(e) => {
-                            eprintln!("初期化ページの取得に失敗しました（継続します）: {e}");
-                        }
-                    }
+    let mut scanned_notified = false;
+    for _ in 0..QR_MAX_POLLS {
+        match qr
+            .poll()
+            .await
+            .map_err(|e| format!("QR の状態を確認できませんでした: {e}"))?
+        {
+            PollOutcome::Waiting => {}
+            PollOutcome::Scanned { .. } => {
+                // 承認待ちの間も同じ状態が返る。案内は 1 回だけ出す。
+                if !scanned_notified {
+                    emit(json, "読み取りを検出しました。スマホで承認してください。");
+                    scanned_notified = true;
                 }
-                _ => {}
+            }
+            PollOutcome::LoggedIn { ndus, .. } => {
+                return login_with_paste(ndus, None).await;
+            }
+            PollOutcome::Banned { message } => {
+                return Err(format!("このアカウントは QR ログインを拒否されています: {message}"))
+            }
+            PollOutcome::Failed { code, message } => {
+                return Err(format!("QR ログインに失敗しました（code {code}）: {message}"))
             }
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
-    // ブラウザを閉じる。利用者の環境を残さない。
-    let _ = child.kill();
-    let _ = child.wait();
+    Err(format!(
+        "QR の承認を確認できませんでした（{QR_MAX_POLLS} 回ポーリングして打ち切り）。\
+         もう一度 `tbx login` を実行するか、`tbx login --paste` で ndus を渡してください。"
+    ))
+}
 
-    match session {
-        Some(s) => BrowserLogin::Success(s),
-        None => {
-            if tokio::time::Instant::now() >= deadline {
-                BrowserLogin::Unavailable(
-                    "5 分以内にログインを確認できませんでした。`tbx login --paste` をお試しください。"
-                        .into(),
-                )
-            } else {
-                BrowserLogin::NotLoggedIn
-            }
-        }
+/// QR ログインの入口（`GET /login`）の疎通を確認する。
+///
+/// `browserid` Cookie と `pcftoken` が返るかどうかだけを見る。QR の発行は
+/// しない（診断で副作用を増やさない）。取得した値は表示しない。
+pub async fn probe_qr_login_api(base_url: &str) -> Result<(), String> {
+    let url = format!("{}/login", base_url.trim_end_matches('/'));
+    let client = terabox_core::http::client_builder()
+        .map_err(|e| format!("HTTP クライアントを作れませんでした: {e}"))?
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("HTTP クライアントを作れませんでした: {e}"))?;
+
+    let resp = client
+        .get(&url)
+        .header(reqwest::header::USER_AGENT, DEFAULT_UA)
+        .send()
+        .await
+        .map_err(|e| format!("{url} へ接続できません: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("{url} が HTTP {} を返しました", status.as_u16()));
+    }
+
+    // `Set-Cookie` はブラウザ相当の Cookie 管理をせず、ヘッダから直接見る。
+    let has_browserid = resp
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .any(|v| cookie_has_name(v.to_str().unwrap_or_default(), "browserid"));
+
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("{url} の本文を読めませんでした: {e}"))?;
+    let has_pcftoken = extract_pcftoken(&body).is_some();
+
+    match (has_browserid, has_pcftoken) {
+        (true, true) => Ok(()),
+        (false, true) => Err(format!(
+            "{url} の応答に browserid Cookie が含まれていません（ログイン API の仕様変更を疑ってください）"
+        )),
+        (true, false) => Err(format!(
+            "{url} の応答に pcftoken が含まれていません（ログイン API の仕様変更を疑ってください）"
+        )),
+        (false, false) => Err(format!(
+            "{url} の応答に browserid Cookie と pcftoken のどちらも含まれていません"
+        )),
     }
 }
 
-/// 既に起動しているブラウザ（ヘッドレス Chromium 等）の CDP へ接続し、
-/// `ndus` Cookie を取得してセッションを作る。
+/// `Set-Cookie` 1 件が指定名の Cookie か。
+fn cookie_has_name(set_cookie: &str, name: &str) -> bool {
+    let first = set_cookie.split(';').next().unwrap_or_default().trim();
+    match first.split_once('=') {
+        Some((key, _)) => key.trim() == name,
+        None => false,
+    }
+}
+
+/// HTML 中から `pcftoken` の値を取り出す。
 ///
-/// 利用者が起動したブラウザは閉じない。`ndus` が見つからない・未ログインの
-/// 場合は待機せず即座にエラーを返す。
-pub async fn login_with_cdp_url(cdp_url: &str) -> Result<Session, String> {
-    let mut cdp_session = CdpSession::connect_url(cdp_url)
-        .await
-        .map_err(|e| format!("CDP エンドポイントへの接続に失敗しました: {e}"))?;
-    let raw_ndus = cdp_session
-        .find_cookie("ndus")
-        .await
-        .map_err(|e| format!("CDP から Cookie を取得できませんでした: {e}"))?
-        .ok_or_else(|| {
-            "接続先のブラウザに `ndus` Cookie が見つかりません。ブラウザ側で TeraBox にログインした状態で再実行してください。"
-                .to_string()
-        })?;
-    let ndus = normalize_ndus_input(&raw_ndus)?;
-    login_with_paste(ndus, None).await
+/// `var templateData = {"pcftoken":"..."}` 形式の埋め込みを想定する。
+fn extract_pcftoken(body: &str) -> Option<&str> {
+    const KEY: &str = "\"pcftoken\":\"";
+    let start = body.find(KEY)? + KEY.len();
+    let rest = &body[start..];
+    let end = rest.find('"')?;
+    if end == 0 {
+        None
+    } else {
+        Some(&rest[..end])
+    }
+}
+
+/// 案内文の出力先。`--json` では標準出力を JSON 専用に保つ。
+fn emit(json: bool, text: &str) {
+    if json {
+        eprintln!("{text}");
+    } else {
+        println!("{text}");
+    }
 }
 
 /// Cookie から `/main` を取得してトークンを取り出す。
@@ -221,79 +184,6 @@ pub async fn fetch_bootstrap(ndus: &str, user_agent: &str) -> Result<Bootstrap, 
         return Err(format!("/main が HTTP {} を返しました", status.as_u16()));
     }
     Bootstrap::parse(&body).map_err(|e| e.to_string())
-}
-
-/// 見つかったブラウザ。
-pub struct Browser {
-    pub path: PathBuf,
-    pub name: &'static str,
-}
-
-/// インストール済みのブラウザを探す。
-///
-/// PATH と既知のインストール先だけを見る。ディスク全体の探索はしない。
-/// CDP（`--remote-debugging-port`）を話せるのは Chrome 系だけなので、
-/// Firefox などは候補に入れない。
-pub fn find_browser() -> Option<Browser> {
-    let candidates: Vec<(PathBuf, &'static str)> = {
-        let mut v: Vec<(PathBuf, &'static str)> = Vec::new();
-        #[cfg(windows)]
-        {
-            if let Ok(p) = std::env::var("PROGRAMFILES") {
-                v.push((PathBuf::from(&p).join(r"Google\Chrome\Application\chrome.exe"), "Chrome"));
-                v.push((PathBuf::from(&p).join(r"Microsoft\Edge\Application\msedge.exe"), "Edge"));
-            }
-            if let Ok(p) = std::env::var("PROGRAMFILES(X86)") {
-                v.push((PathBuf::from(&p).join(r"Google\Chrome\Application\chrome.exe"), "Chrome"));
-                v.push((PathBuf::from(&p).join(r"Microsoft\Edge\Application\msedge.exe"), "Edge"));
-            }
-            if let Ok(p) = std::env::var("LOCALAPPDATA") {
-                v.push((PathBuf::from(&p).join(r"Google\Chrome\Application\chrome.exe"), "Chrome"));
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            v.push((
-                PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-                "Chrome",
-            ));
-            v.push((
-                PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
-                "Edge",
-            ));
-            v.push((
-                PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
-                "Chromium",
-            ));
-        }
-        v
-    };
-
-    for (path, name) in candidates {
-        if crate::which::is_executable(&path) {
-            return Some(Browser { path, name });
-        }
-    }
-
-    // PATH 上の実行名も見る。Linux のディストリごとに名前が違うため、
-    // 代表的なものを順に試す。
-    let commands: &[(&str, &str)] = if cfg!(windows) {
-        &[("chrome", "Chrome"), ("msedge", "Edge")]
-    } else {
-        &[
-            ("google-chrome", "Chrome"),
-            ("chromium", "Chromium"),
-            ("chromium-browser", "Chromium"),
-            ("brave-browser", "Brave"),
-            ("microsoft-edge", "Edge"),
-        ]
-    };
-    for (cmd, name) in commands {
-        if let Some(found) = crate::which::which(cmd) {
-            return Some(Browser { path: found, name });
-        }
-    }
-    None
 }
 
 /// 入力文字列から `ndus` の値を取り出して検証する。
@@ -357,7 +247,7 @@ pub async fn login_with_paste(ndus: String, js_token: Option<String>) -> Result<
     }
     if !bootstrap.logged_in {
         return Err(
-            "ndus は受け取りましたが、ログイン済みと確認できませんでした。ブラウザで TeraBox にログインした状態で ndus を取り直してください。"
+            "ndus は受け取りましたが、ログイン済みと確認できませんでした。TeraBox にログインした状態で ndus を取り直してください。"
                 .into(),
         );
     }
@@ -389,10 +279,17 @@ mod tests {
     }
 
     #[test]
-    fn gui_display_detection_checks_display_and_wayland() {
-        assert!(!has_gui_display_with(None, None));
-        assert!(!has_gui_display_with(Some(""), Some("  ")));
-        assert!(has_gui_display_with(Some(":0"), None));
-        assert!(has_gui_display_with(None, Some("wayland-0")));
+    fn cookie_name_detection_ignores_attributes() {
+        assert!(cookie_has_name("browserid=abc123; Path=/; Domain=.terabox.com", "browserid"));
+        assert!(!cookie_has_name("ndus=abc123; Path=/", "browserid"));
+        assert!(!cookie_has_name("pcftoken", "browserid"));
+    }
+
+    #[test]
+    fn pcftoken_is_extracted_from_template_data() {
+        let html = r#"<script>var templateData = {"bdstoken":"","pcftoken":"tok-abc","uk":0};</script>"#;
+        assert_eq!(extract_pcftoken(html), Some("tok-abc"));
+        assert_eq!(extract_pcftoken("<html></html>"), None);
+        assert_eq!(extract_pcftoken("\"pcftoken\":\"\""), None);
     }
 }

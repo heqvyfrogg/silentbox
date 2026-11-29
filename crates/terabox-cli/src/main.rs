@@ -5,7 +5,6 @@
 
 mod accounts;
 mod autostart;
-mod cdp;
 mod format;
 mod login;
 mod secret;
@@ -55,26 +54,17 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// ログインする（ブラウザ・CDP・非対話貼り付けで Cookie を取得）。
+    /// ログインする（既定は QR コード、`--paste` 系は ndus の直接入力）。
     Login {
         /// Cookie を貼り付けてログインする（TTY 時は対話入力、`TBX_NDUS` や `--ndus-stdin` / `--ndus-file` と併用で非対話）。
-        #[arg(long, conflicts_with = "cdp_url")]
+        #[arg(long)]
         paste: bool,
-        /// 起動済み Chromium の CDP エンドポイント（例: `http://127.0.0.1:9222`、`ws://...`）から `ndus` を取得する。
-        #[arg(long, env = "TBX_CDP_URL", conflicts_with_all = ["paste", "ndus_stdin", "ndus_file"])]
-        cdp_url: Option<String>,
         /// `ndus` Cookie を標準入力から非対話で読み込む（シェル履歴に残らない）。
-        #[arg(long, conflicts_with_all = ["cdp_url", "ndus_file"])]
+        #[arg(long, conflicts_with = "ndus_file")]
         ndus_stdin: bool,
         /// `ndus` Cookie を指定ファイルから非対話で読み込む。
-        #[arg(long, conflicts_with_all = ["cdp_url", "ndus_stdin"])]
+        #[arg(long, conflicts_with = "ndus_stdin")]
         ndus_file: Option<PathBuf>,
-        /// デバッグポート（ブラウザ自動起動時）。
-        #[arg(long, default_value_t = 9333)]
-        port: u16,
-        /// ブラウザのユーザーデータディレクトリ。
-        #[arg(long)]
-        profile: Option<PathBuf>,
         /// 登録するアカウント名。省略時は `--account` の解決結果。
         #[arg(long)]
         name: Option<String>,
@@ -227,11 +217,7 @@ enum Command {
     /// 対話画面（TUI）を開く。
     Tui,
     /// 環境と接続を診断する。
-    Doctor {
-        /// 診断対象の CDP エンドポイント（省略時は `http://127.0.0.1:9222` を確認）。
-        #[arg(long, env = "TBX_CDP_URL")]
-        cdp_url: Option<String>,
-    },
+    Doctor,
     /// 未完了の転送を表示する。
     Transfers,
 }
@@ -357,22 +343,16 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Login {
             paste,
-            cdp_url,
             ndus_stdin,
             ndus_file,
-            port,
-            profile,
             name,
             store,
         } => {
             cmd_login(
                 LoginOptions {
                     paste,
-                    cdp_url,
                     ndus_stdin,
                     ndus_file,
-                    port,
-                    profile,
                     name,
                     store,
                 },
@@ -424,7 +404,7 @@ async fn run(cli: Cli) -> Result<()> {
             delete_source,
         } => cmd_crypt_migrate(&path, apply, delete_source, json).await,
         Command::Tui => cmd_tui().await,
-        Command::Doctor { cdp_url } => cmd_doctor(cdp_url, json).await,
+        Command::Doctor => cmd_doctor(json).await,
         Command::Transfers => cmd_transfers(json),
     }
 }
@@ -539,11 +519,8 @@ fn map_session_error(e: TbxError) -> anyhow::Error {
 
 struct LoginOptions {
     paste: bool,
-    cdp_url: Option<String>,
     ndus_stdin: bool,
     ndus_file: Option<PathBuf>,
-    port: u16,
-    profile: Option<PathBuf>,
     name: Option<String>,
     store: Option<String>,
 }
@@ -565,11 +542,7 @@ async fn cmd_login(opts: LoginOptions, json: bool) -> Result<()> {
         None => secret::StorePreference::Auto,
     };
 
-    let session = if let Some(cdp_url) = opts.cdp_url {
-        login::login_with_cdp_url(&cdp_url)
-            .await
-            .map_err(|e| anyhow!("{e}"))?
-    } else if opts.ndus_stdin {
+    let session = if opts.ndus_stdin {
         let ndus = read_ndus_from_stdin()?;
         login::login_with_paste(ndus, env_js_token())
             .await
@@ -589,28 +562,21 @@ async fn cmd_login(opts: LoginOptions, json: bool) -> Result<()> {
             if !std::io::stdin().is_terminal() {
                 bail!(
                     "標準入力が対話端末（TTY）ではありません。\n\
-                     ヘッドレス環境では次のいずれかを指定してください:\n\
+                     非対話環境では次のいずれかを指定してください:\n\
                        - `tbx login --paste --ndus-stdin`（標準入力パイプから取り込み）\n\
                        - `tbx login --paste --ndus-file <path>`（ファイルから取り込み）\n\
                        - `TBX_NDUS=... tbx login --paste`（環境変数から取り込み）\n\
-                       - `tbx login --cdp-url http://127.0.0.1:9222`（起動済み Chromium から取得）"
+                     なお、引数なしの `tbx login` は QR コードを端末に表示するだけで、\n\
+                     GUI もブラウザも要りません（スマホの TeraBox アプリで読み取って承認します）。"
                 );
             }
             paste_login_interactive().await?
         }
     } else {
-        let profile = opts
-            .profile
-            .unwrap_or_else(|| default_profile_dir(&target));
-        match login::login_with_browser(profile, opts.port).await {
-            login::BrowserLogin::Success(s) => s,
-            login::BrowserLogin::NotLoggedIn => {
-                bail!("ログインを確認できませんでした。もう一度 `tbx login` を実行してください。")
-            }
-            login::BrowserLogin::Unavailable(reason) => {
-                bail!("{reason}")
-            }
-        }
+        // 既定は QR ログイン。QR は端末に表示するだけで、GUI は不要。
+        login::login_with_qr(json)
+            .await
+            .map_err(|e| anyhow!("{e}"))?
     };
 
     let outcome = match secret::save_with_preference(&home, &target, pref, &session) {
@@ -715,8 +681,9 @@ fn read_ndus_from_file(path: &std::path::Path) -> Result<String> {
 }
 
 async fn paste_login_interactive() -> Result<Session> {
+    println!("`--paste` は ndus を手で渡す経路です。端末に QR を出して承認するだけなら `tbx login` が使えます。");
     println!(
-        "ブラウザで https://www.terabox.com/main にログインし、開発者ツールで Cookie を確認してください。"
+        "手元のブラウザで https://www.terabox.com/main にログインし、開発者ツールで Cookie を確認してください。"
     );
     println!("  1. F12 を押して「アプリケーション」→「Cookie」→ https://www.terabox.com");
     println!("  2. 名前が `ndus` の値をコピー");
@@ -738,12 +705,6 @@ async fn paste_login_interactive() -> Result<Session> {
     login::login_with_paste(ndus, token)
         .await
         .map_err(|e| anyhow!("{e}"))
-}
-
-fn default_profile_dir(account: &str) -> PathBuf {
-    terabox_core::config::tbx_home()
-        .join("browser-profile")
-        .join(account)
 }
 
 fn cmd_logout(name: Option<String>, all: bool, json: bool) -> Result<()> {
@@ -2327,7 +2288,7 @@ fn cmd_transfers(json: bool) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_doctor(cdp_url: Option<String>, json: bool) -> Result<()> {
+async fn cmd_doctor(json: bool) -> Result<()> {
     let mut checks: Vec<(String, bool, String)> = Vec::new();
 
     match Config::load() {
@@ -2344,7 +2305,8 @@ async fn cmd_doctor(cdp_url: Option<String>, json: bool) -> Result<()> {
         Err(e) => checks.push(("設定".into(), false, format!("{e}"))),
     }
 
-    // 表示環境（ヘッドレス判定）
+    // 表示環境（GUI の有無）。ログインは QR を端末に出すだけなので、
+    // GUI が無くても既定のログイン経路が使える。
     {
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -2355,7 +2317,7 @@ async fn cmd_doctor(cdp_url: Option<String>, json: bool) -> Result<()> {
                 (Some(d), None) => format!("DISPLAY={d}"),
                 (None, Some(w)) => format!("WAYLAND_DISPLAY={w}"),
                 (None, None) => {
-                    "ヘッドレス（DISPLAY / WAYLAND_DISPLAY 未設定）。`tbx login --cdp-url` または `--paste --ndus-stdin` / `--ndus-file` を使用してください".to_string()
+                    "ヘッドレス（DISPLAY / WAYLAND_DISPLAY 未設定）。QR は端末に表示されるため GUI は不要。`tbx login` がそのまま使えます".to_string()
                 }
             };
             checks.push(("表示環境".into(), true, detail));
@@ -2533,36 +2495,17 @@ async fn cmd_doctor(cdp_url: Option<String>, json: bool) -> Result<()> {
         )),
     }
 
-    match login::find_browser() {
-        Some(b) => checks.push((
-            "ブラウザ".into(),
-            true,
-            format!("{} ({})", b.name, b.path.display()),
-        )),
-        None => checks.push((
-            "ブラウザ".into(),
-            false,
-            "Chrome / Edge / Chromium が見つかりません（貼り付け / CDP ログインは可能）".into(),
-        )),
-    }
-
-    // CDP 診断（--cdp-url または既定 http://127.0.0.1:9222）
+    // QR ログイン API の疎通。`/login` から browserid と pcftoken が取れるかだけを見る。
+    // QR の発行はしない（診断で副作用を増やさない）。
     {
-        let explicit = cdp_url.is_some();
-        let target_url = cdp_url.unwrap_or_else(|| "http://127.0.0.1:9222".to_string());
-        match cdp::probe_version(&target_url, std::time::Duration::from_millis(1500)).await {
-            Ok(info) => checks.push(("CDP".into(), true, info)),
-            Err(e) => {
-                if explicit {
-                    checks.push(("CDP".into(), false, format!("{target_url} に接続できません: {e}")));
-                } else {
-                    checks.push((
-                        "CDP".into(),
-                        true,
-                        format!("{target_url} は未接続（起動済み Chromium が無ければ正常）"),
-                    ));
-                }
-            }
+        let base = cfg.base_url.trim_end_matches('/');
+        match login::probe_qr_login_api(base).await {
+            Ok(()) => checks.push((
+                "QR ログイン API".into(),
+                true,
+                "login ページから browserid / pcftoken を取得できた".into(),
+            )),
+            Err(e) => checks.push(("QR ログイン API".into(), false, e)),
         }
     }
 
@@ -2627,7 +2570,7 @@ async fn cmd_doctor(cdp_url: Option<String>, json: bool) -> Result<()> {
     }
 
     for (name, ok, detail) in &checks {
-        println!("{} {name}: {detail}", if *ok { "[ok]  " } else { "[注意]" });
+        println!("{} {name}: {detail}", if *ok { "[ok]" } else { "[--]" });
     }
     Ok(())
 }
