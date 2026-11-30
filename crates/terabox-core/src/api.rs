@@ -509,6 +509,24 @@ impl ApiClient {
                     }));
                 }
             }
+            // この API は失敗時 `errno` ではなく `error_code` を返す（実測）。
+            // `error_code` を見ないと、403 の理由（存在しない / フォルダ /
+            // 権限なし）が「HTTP 403 と本文の生 JSON」のまま出て読みにくい。
+            if let Some(code) = value
+                .get("error_code")
+                .and_then(|v| v.as_i64())
+                .filter(|c| *c != 0)
+            {
+                return Err(TbxError::Api(ApiError {
+                    endpoint: "/rest/2.0/pcs/file".into(),
+                    errno: code,
+                    message: value
+                        .get("error_msg")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    request_id: value.get("request_id").map(|v| v.to_string()),
+                }));
+            }
             if let Some(link) = value
                 .get("dlink")
                 .or_else(|| value.get("dlink_list").and_then(|v| v.get(0)).and_then(|v| v.get("dlink")))

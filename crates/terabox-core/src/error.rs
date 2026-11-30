@@ -73,7 +73,13 @@ impl ApiError {
                 "サーバが追加の本人確認を要求しています（削除が一時的に拒否されています）。\
                  `tbx login` でログインし直すと解除されます",
             ),
-            31066 => Some("ファイル名が規則に反しています"),
+            // 実測: `/rest/2.0/pcs/file` は `errno` ではなく `error_code` を返す。
+            // 31066 は「ファイルが存在しない」で、名前の規則違反ではなかった。
+            31066 => Some("指定したファイルが存在しません"),
+            // 実測: フォルダに dlink を要求すると返る。
+            31074 => Some("フォルダはダウンロードできません"),
+            // 実測: 権限のない操作（不正な名前のパスなど）で返る。
+            4 => Some("この操作を行う権限がありません"),
             31355 => Some("アップロードの受付に失敗しました（サーバ側の一時的な問題の可能性）"),
             _ => None,
         };
@@ -126,6 +132,15 @@ mod tests {
         assert!(text.contains("-6"));
     }
 
+
+    #[test]
+    fn dlink_error_codes_are_described() {
+        // 実測: `/rest/2.0/pcs/file` は `errno` ではなく `error_code` を返す。
+        // それぞれ別の意味なので、取り違えると利用者を誤導する。
+        assert!(err(31066).display_message().contains("存在しません"));
+        assert!(err(31074).display_message().contains("フォルダ"));
+        assert!(err(4).display_message().contains("権限"));
+    }
 
     #[test]
     fn need_verify_message_names_the_remedy() {
