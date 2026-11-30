@@ -102,9 +102,9 @@ enum Command {
         /// 表示するディレクトリ（`/` 始まり）。
         #[arg(default_value = "/")]
         path: String,
-        /// 並び順（time / name / size）。
-        #[arg(long, default_value = "name")]
-        order: String,
+        /// 並び順。
+        #[arg(long, value_enum, default_value_t = ListOrder::Name)]
+        order: ListOrder,
         /// 降順。
         #[arg(long)]
         desc: bool,
@@ -327,6 +327,33 @@ enum TrashAction {
     },
 }
 
+/// 一覧の並び順。
+///
+/// サーバは `order` をそのまま受け取る。`NAME` のような大文字や未知の値は
+/// `errno 2`（「ファイルが見つかりません」）になり、原因が分かりにくい。
+/// 取り得る値を引数解析の段階で絞る。
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum ListOrder {
+    /// 名前順。
+    Name,
+    /// 更新時刻順。
+    Time,
+    /// サイズ順。
+    Size,
+}
+
+impl ListOrder {
+    /// API に渡す値。
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Time => "time",
+            Self::Size => "size",
+        }
+    }
+}
+
+
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum MountMode {
     /// その OS で最も自然な方式を選ぶ（Windows は WinFsp、Unix は FUSE）。
@@ -478,7 +505,7 @@ async fn run_inner(cli: Cli) -> Result<()> {
             desc,
             num,
             long,
-        } => cmd_ls(&path, &order, desc, num, long, json).await,
+        } => cmd_ls(&path, order.as_str(), desc, num, long, json).await,
         Command::Quota => cmd_quota(json).await,
         Command::Get {
             path,
