@@ -354,10 +354,18 @@ impl Ledger {
     }
 
     /// 未完了の転送一覧。
+    ///
+    /// `bytes_done` は台帳の確定値（完了時にしか更新されない）と分割の書き込み量の
+    /// 大きい方を返す。中断した転送は分割側にしか進捗が残らないため、
+    /// 確定値だけを見ると「0 B」と表示される（実測: 1 MiB 書き込み済みの
+    /// ダウンロードが `tbx transfers` で 0 B だった）。
     pub fn unfinished(&self) -> Result<Vec<TransferRow>, TbxError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, kind, fs_id, remote_path, local_path, size, etag, conn, state, bytes_done
-             FROM transfer WHERE state IN ('pending','partial','failed') ORDER BY updated_at DESC",
+            "SELECT t.id, t.kind, t.fs_id, t.remote_path, t.local_path, t.size, t.etag, t.conn, t.state,
+                    MAX(t.bytes_done,
+                        COALESCE((SELECT SUM(p.written) FROM part p WHERE p.transfer_id = t.id), 0))
+             FROM transfer t WHERE t.state IN ('pending','partial','failed')
+             ORDER BY t.updated_at DESC",
         )?;
         let raw = stmt
             .query_map([], |row| {
@@ -526,6 +534,21 @@ mod tests {
 
         let unfinished = ledger.unfinished().unwrap();
         assert_eq!(unfinished.len(), 1);
+    }
+
+    #[test]
+    fn unfinished_reports_part_progress_when_transfer_total_is_stale() {
+        // 中断した転送は分割にしか進捗が残らない。確定値だけを見ると 0 B になる。
+        let mut ledger = Ledger::open_in_memory().unwrap();
+        let id = ledger
+            .upsert_transfer(Kind::Download, "1", "/a.bin", "C:/tmp/a.bin", 1000, 1)
+            .unwrap();
+        let _ = ledger.set_parts(id, 1000, 1, 1000).unwrap();
+        ledger.update_part(id, 0, 400, State::Partial).unwrap();
+
+        let rows = ledger.unfinished().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].bytes_done, 400);
     }
 
     #[test]
