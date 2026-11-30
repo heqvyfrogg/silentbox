@@ -184,6 +184,23 @@ pub fn base_name(path: &str) -> String {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn mv_target_decomposes_into_directory_and_name() {
+        // `tbx mv` は「末尾 `/` はそのフォルダの中へ」「それ以外は名前の変更」で
+        // 分ける。ここでは分解に使う道具（parent_path と末尾要素）を固定する。
+        let to = normalize_path("/a/b/new");
+        assert_eq!(parent_path(&to), "/a/b");
+        assert_eq!(to.rsplit('/').next(), Some("new"));
+
+        // 末尾 `/` は正規化で落ちる（移動先フォルダとして扱う）。
+        assert_eq!(normalize_path("/a/b/"), "/a/b");
+        assert_eq!(normalize_path("/a/b/x").rsplit('/').next(), Some("x"));
+
+        // ルート直下への改名は親がルート。
+        let root_child = normalize_path("/x");
+        assert_eq!(parent_path(&root_child), "/");
+    }
     #[test]
     fn normalize_collapses_slashes() {
         assert_eq!(normalize_path("//a///b/"), "/a/b");

@@ -185,6 +185,14 @@ enum Command {
         /// 作成するリモートパス。
         path: String,
     },
+    /// 名前を変える、または別のフォルダへ移す。
+    Mv {
+        /// 移動元のリモートパス。
+        from: String,
+        /// 移動先。フォルダのパス（末尾 `/` か既存ディレクトリ）ならその中へ、
+        /// それ以外は新しい名前として扱う。
+        to: String,
+    },
     /// ドライブとしてマウントする。
     Mount {
         /// マウント先。Windows はドライブレター（例: `T:`）、
@@ -473,6 +481,7 @@ async fn run_inner(cli: Cli) -> Result<()> {
         Command::Trash { action } => cmd_trash(action, json).await,
         Command::Rm { paths } => cmd_rm(&paths, json).await,
         Command::Mkdir { path } => cmd_mkdir(&path, json).await,
+        Command::Mv { from, to } => cmd_mv(&from, &to, json).await,
         Command::Mount {
             target,
             mode,
@@ -1560,6 +1569,94 @@ async fn cmd_mkdir(path: &str, json: bool) -> Result<()> {
         println!("{}", serde_json::json!({ "created": normalized }));
     } else {
         println!("作成しました: {normalized}");
+    }
+    Ok(())
+}
+
+/// `mv` の移動先を `(移動先ディレクトリ, 新しい名前)` に分解する。
+///
+/// 判定は 3 段階:
+/// 1. `to` が末尾 `/` で終わる → そのフォルダの中へ入れる（名前は変えない）。
+/// 2. `to` が既存のディレクトリ → その中へ入れる。
+/// 3. それ以外 → `to` を新しい名前として扱い、親フォルダは変えない。
+///
+/// 2 の確認はサーバへ 1 回問い合わせる（`ls` で一覧が返ればディレクトリ）。
+async fn resolve_mv_target(
+    client: &terabox_core::api::ApiClient,
+    from: &str,
+    to: &str,
+) -> Result<(String, String)> {
+    use terabox_core::vfs;
+    let from_norm = vfs::normalize_path(from);
+    let to_norm = vfs::normalize_path(to);
+    let base_name = from_norm
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("移動元のパスにファイル名がありません: {from_norm}"))?
+        .to_string();
+
+    // 1) 末尾 `/` は「そのフォルダの中へ」。
+    if to.ends_with('/') && to_norm != "/" {
+        return Ok((to_norm, base_name));
+    }
+    // 2) 既存ディレクトリなら中へ。一覧が取れればディレクトリとみなす。
+    if to_norm != "/" {
+        if client.list(&to_norm, 1, 1, "name", false).await.is_ok() {
+            return Ok((to_norm, base_name));
+        }
+    }
+    // `/` はルートへ移動。
+    if to_norm == "/" {
+        return Ok(("/".to_string(), base_name));
+    }
+    // 3) 新しい名前。親は移動元の親。
+    let dest_dir = vfs::parent_path(&to_norm);
+    let new_name = to_norm
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("移動先のパスに名前がありません: {to_norm}"))?
+        .to_string();
+    Ok((dest_dir, new_name))
+}
+
+async fn cmd_mv(from: &str, to: &str, json: bool) -> Result<()> {
+    let client = api().await?;
+    let from_norm = terabox_core::vfs::normalize_path(from);
+    let (dest_dir, new_name) = resolve_mv_target(&client, from, to).await?;
+    let same_dir = terabox_core::vfs::parent_path(&from_norm) == dest_dir;
+
+    // 名前だけ変える経路は `opera=rename`（実測で形式が確定している）。
+    // フォルダをまたぐ場合は `opera=move`。
+    if same_dir {
+        client
+            .rename_entry(&from_norm, &new_name)
+            .await
+            .map_err(map_session_error)?;
+    } else {
+        client
+            .move_entry(&from_norm, &dest_dir, &new_name)
+            .await
+            .map_err(map_session_error)?;
+    }
+
+    let target = if dest_dir == "/" {
+        format!("/{new_name}")
+    } else {
+        format!("{dest_dir}/{new_name}")
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "from": from_norm,
+                "to": target,
+                "operation": if same_dir { "rename" } else { "move" },
+            })
+        );
+    } else {
+        println!("移動しました: {from_norm} → {target}");
     }
     Ok(())
 }
@@ -2746,4 +2843,17 @@ mod tests {
         assert!(!wants_json(&["tbx".into(), "ls".into()]));
         // 部分一致は拾わない（`--json-file` のような別オプションを誤認しない）。
         assert!(!wants_json(&["tbx".into(), "--json-file=x".into()]));
+    }
+
+    #[test]
+    fn mv_target_splits_name_and_directory() {
+        use terabox_core::vfs;
+        // 名前だけを変える場合: 親は移動元の親。
+        let to = vfs::normalize_path("/a/b/new");
+        assert_eq!(vfs::parent_path(&to), "/a/b");
+        assert_eq!(to.rsplit('/').next(), Some("new"));
+        // 末尾 `/` は「そのフォルダの中へ」。名前は移動元のまま。
+        let dir = vfs::normalize_path("/a/b/");
+        assert_eq!(dir, "/a/b");
+        assert_eq!("/a/b/x".rsplit('/').next(), Some("x"));
     }
