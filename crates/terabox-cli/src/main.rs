@@ -2923,7 +2923,9 @@ async fn cmd_doctor(json: bool) -> Result<()> {
             "セッション".into(),
             true,
             format!(
-                "アカウント {account}（保存先 {}）/ {} / 書き込み {}",
+                // `can_write()` は保存済みセッションの申告値で、実際に受け付けるかは
+                // 書き込みのたびに判定される（`need verify` で拒否される状態がある）。
+                "アカウント {account}（保存先 {}）/ {} / 書き込み申告 {}",
                 kind.label(),
                 s.account_label(),
                 s.can_write()
