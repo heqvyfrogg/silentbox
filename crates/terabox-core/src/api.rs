@@ -728,6 +728,15 @@ impl ApiClient {
             ("target_path".to_string(), path.to_string()),
         ];
         let value: Value = self.post_form_json("/api/precreate", params, Vec::new()).await?;
+        // 重複排除（`return_type=2`）の判定に使う形を `--verbose` で追えるようにする。
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let keys: Vec<String> = value
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
+            let return_type = value.get("return_type").cloned().unwrap_or(Value::Null);
+            tracing::debug!(target: "terabox_core::api", ?keys, ?return_type, "precreate の応答");
+        }
 
         // 既に同一内容がある場合は `return_type=2` で `info` が返り、送信不要。
         let return_type = value.get("return_type").and_then(|v| v.as_i64()).unwrap_or(0);
