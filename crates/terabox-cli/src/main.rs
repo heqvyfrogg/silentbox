@@ -1047,6 +1047,29 @@ async fn cmd_ls(
 ) -> Result<()> {
     let client = api().await?;
     let normalized = terabox_core::vfs::normalize_path(path);
+
+    // ファイルを指定された場合、`/api/list` は空配列を返す（エラーにならない）。
+    // そのまま「空です」と出すと「フォルダがあるのに中身が無い」と誤解される。
+    // 親を一覧して `isdir` を確かめ、ファイルなら 1 行だけ出す。
+    if normalized != "/" {
+        if let Ok(Some(entry)) = client.entry_kind(&normalized).await {
+            if !entry.isdir {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&vec![entry])?);
+                } else if long {
+                    println!("{}", format::entry_line(&entry));
+                    println!();
+                    println!("1 件");
+                } else {
+                    println!("{}", entry.display_name());
+                    println!();
+                    println!("1 件");
+                }
+                return Ok(());
+            }
+        }
+    }
+
     let resp = client
         .list(&normalized, 1, num, order, desc)
         .await
