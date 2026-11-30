@@ -78,6 +78,7 @@ tbx put ./big.iso --remote /bk  # 分割アップロード
 tbx mkdir /new-folder          # フォルダを作る
 tbx mv "/old.bin" "/renamed.bin"  # 名前を変える
 tbx mv "/a.bin" "/archive/"      # 別フォルダへ移す
+tbx cp "/a.bin" "/a-copy.bin"    # 複製（元はそのまま）
 tbx rm "/old.bin"              # ゴミ箱へ移す（`trash restore` で戻せる）
 tbx share "https://www.terabox.com/s/1xxxx" --save
 tbx play "/Movies/a.mp4"

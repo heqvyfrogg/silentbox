@@ -347,6 +347,41 @@ impl ApiClient {
         Ok(value)
     }
 
+    /// パスが指す項目を返す（見つからなければ `None`）。
+    ///
+    /// `list` は「存在しないパス」でも空配列を返すことがあるため、一覧が
+    /// 取れただけでは存在を判定できない。親を一覧して名前に一致する項目を
+    /// 探し、`isdir` も同時に返す（移動先がフォルダかファイルかの判定に使う）。
+    pub async fn entry_kind(
+        &self,
+        path: &str,
+    ) -> Result<Option<crate::models::FsEntry>, TbxError> {
+        let normalized = crate::vfs::normalize_path(path);
+        if normalized == "/" {
+            // ルートは常にディレクトリ。
+            // `FsEntry` は `Default` を実装していないため、値は手で組む。
+            return Ok(Some(crate::models::FsEntry {
+                fs_id: String::new(),
+                server_filename: "/".to_string(),
+                path: "/".to_string(),
+                isdir: true,
+                size: 0,
+                server_mtime: 0,
+                server_ctime: 0,
+                md5: String::new(),
+                thumbs: None,
+                category: None,
+            }));
+        }
+        let parent = crate::vfs::parent_path(&normalized);
+        let name = normalized.rsplit('/').next().unwrap_or("").to_string();
+        let resp = self.list(&parent, 1, 1000, "name", false).await?;
+        Ok(resp
+            .list
+            .into_iter()
+            .find(|e| e.server_filename == name || e.path == normalized))
+    }
+
     /// 共有リンクの情報。`shorturl` は `1` 始まりの ID（URL 全体でも可）。
     pub async fn shorturl_info(&self, shorturl: &str) -> Result<ShareInfo, TbxError> {
         let id = normalize_shorturl(shorturl);
@@ -595,6 +630,25 @@ impl ApiClient {
         )];
         let params = rename_params();
         self.post_form_json("/api/filemanager?opera=move", params, form)
+            .await
+    }
+
+    /// コピー（別フォルダへ複製する）。`dest` は複製先のディレクトリ。
+    ///
+    /// `opera=copy` は APK（`classes11.dex`）に存在する操作で、form の形は
+    /// `opera=move` と同じ（`path` / `dest` / `newname` のオブジェクト）。
+    pub async fn copy_entry(
+        &self,
+        from: &str,
+        dest_dir: &str,
+        name: &str,
+    ) -> Result<Value, TbxError> {
+        let form = vec![(
+            "filelist".to_string(),
+            move_filelist(from, dest_dir, name),
+        )];
+        let params = rename_params();
+        self.post_form_json("/api/filemanager?opera=copy", params, form)
             .await
     }
 

@@ -95,7 +95,7 @@ enum Command {
         /// 切り替え先の名前。
         name: String,
     },
-    /// ログイン済みのアカウントを一覧する。
+    /// 今使っているアカウントの容量・書き込み権限を表示する。
     Whoami,
     /// リモートの一覧を表示する。
     Ls {
@@ -191,6 +191,13 @@ enum Command {
         from: String,
         /// 移動先。フォルダのパス（末尾 `/` か既存ディレクトリ）ならその中へ、
         /// それ以外は新しい名前として扱う。
+        to: String,
+    },
+    /// 複製する（元はそのまま残る）。
+    Cp {
+        /// 複製元のリモートパス。
+        from: String,
+        /// 複製先。`mv` と同じ規則（末尾 `/` か既存ディレクトリならその中へ）。
         to: String,
     },
     /// ドライブとしてマウントする。
@@ -482,6 +489,7 @@ async fn run_inner(cli: Cli) -> Result<()> {
         Command::Rm { paths } => cmd_rm(&paths, json).await,
         Command::Mkdir { path } => cmd_mkdir(&path, json).await,
         Command::Mv { from, to } => cmd_mv(&from, &to, json).await,
+        Command::Cp { from, to } => cmd_cp(&from, &to, json).await,
         Command::Mount {
             target,
             mode,
@@ -1600,10 +1608,14 @@ async fn resolve_mv_target(
     if to.ends_with('/') && to_norm != "/" {
         return Ok((to_norm, base_name));
     }
-    // 2) 既存ディレクトリなら中へ。一覧が取れればディレクトリとみなす。
+    // 2) 既存のディレクトリなら中へ。親を一覧して `isdir` を確かめる
+    //    （一覧が空で返るだけでは「存在する」と判定できない）。
     if to_norm != "/" {
-        if client.list(&to_norm, 1, 1, "name", false).await.is_ok() {
-            return Ok((to_norm, base_name));
+        match client.entry_kind(&to_norm).await {
+            Ok(Some(entry)) if entry.isdir => return Ok((to_norm, base_name)),
+            // 同名のファイルがある場合は「新しい名前」ではなく衝突として扱う。
+            Ok(Some(_)) => bail!("指定先 {to_norm} はファイルです。フォルダを指定してください。"),
+            _ => {}
         }
     }
     // `/` はルートへ移動。
@@ -1661,7 +1673,42 @@ async fn cmd_mv(from: &str, to: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// 設定からマウントの調整値を組み立てる。
+async fn cmd_cp(from: &str, to: &str, json: bool) -> Result<()> {
+    let client = api().await?;
+    let from_norm = terabox_core::vfs::normalize_path(from);
+    let (dest_dir, new_name) = resolve_mv_target(&client, from, to).await?;
+
+    // 同じフォルダへ同じ名前で複製すると衝突する（サーバは newcopy を付けない）。
+    // 黙って上書きするより、先に止めて別名を促す。
+    if terabox_core::vfs::parent_path(&from_norm) == dest_dir
+        && from_norm.rsplit('/').next() == Some(new_name.as_str())
+    {
+        bail!(
+            "同じフォルダへ同じ名前では複製できません。別の名前か別フォルダを指定してください。"
+        );
+    }
+
+    client
+        .copy_entry(&from_norm, &dest_dir, &new_name)
+        .await
+        .map_err(map_session_error)?;
+
+    let target = if dest_dir == "/" {
+        format!("/{new_name}")
+    } else {
+        format!("{dest_dir}/{new_name}")
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "from": from_norm, "to": target })
+        );
+    } else {
+        println!("複製しました: {from_norm} → {target}");
+    }
+    Ok(())
+}
+
 ///
 /// 設定が読めない場合でも既定値で動かす（マウントを止める理由にはしない）。
 fn mount_tuning() -> terabox_mount::MountTuning {
