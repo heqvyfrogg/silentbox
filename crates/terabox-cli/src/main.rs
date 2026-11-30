@@ -108,8 +108,8 @@ enum Command {
         /// 降順。
         #[arg(long)]
         desc: bool,
-        /// 1 ページの件数。
-        #[arg(long, default_value_t = 1000)]
+        /// 1 ページの件数（1 以上）。
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=10000))]
         num: u32,
         /// 長い形式（サイズ・更新時刻つき）。
         #[arg(long)]
@@ -127,8 +127,8 @@ enum Command {
         /// 保存ファイル名の上書き（単一ファイルのときのみ）。
         #[arg(long)]
         name: Option<String>,
-        /// 分割接続数。
-        #[arg(long)]
+        /// 分割接続数（1〜32）。省略時は設定値。
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))]
         conn: Option<u8>,
         /// 既存ファイルがあっても最初から取り直す。
         #[arg(long)]
