@@ -1779,6 +1779,13 @@ async fn resolve_mv_target(
     let from_norm = vfs::normalize_path(from);
     let to_norm = vfs::normalize_path(to);
 
+    // 同じ場所を指す要求は、サーバが何もせず `errno 0` を返す（実測:
+    // `mv /edge1 /edge1` が「移動しました」と出たが `/edge1/edge1` は作られず、
+    // 内容も変わらなかった）。成功として表示しない。
+    if from_norm == to_norm {
+        bail!("移動元と移動先が同じです（{from_norm}）。");
+    }
+
     // `opera=move` / `opera=copy` は存在しない移動元でも `errno 0` を返す
     // （実測: `cp /no-such-aaa /dest-bbb` が「複製しました」と表示された）。
     // 先に実在を確かめ、無ければ止める。
@@ -1796,8 +1803,7 @@ async fn resolve_mv_target(
     // 1) 末尾 `/` は「そのフォルダの中へ」。
     if to.ends_with('/') && to_norm != "/" {
         return Ok((to_norm, base_name));
-    }
-    // 2) 既存のディレクトリなら中へ。親を一覧して `isdir` を確かめる
+    }    // 2) 既存のディレクトリなら中へ。親を一覧して `isdir` を確かめる
     //    （一覧が空で返るだけでは「存在する」と判定できない）。
     if to_norm != "/" {
         match client.entry_kind(&to_norm).await {
@@ -1822,11 +1828,34 @@ async fn resolve_mv_target(
     Ok((dest_dir, new_name))
 }
 
+/// 移動・複製の着地点が元のフォルダの内側に落ちていないか確かめる。
+///
+/// `/a` を `/a` の中へ入れる要求は、サーバが黙って何もしないまま `errno 0` を
+/// 返す（実測: `mv /edge1 /edge1` も `cp /edge1 /edge1` も「しました」と出たが、
+/// 中に `edge1` は作られなかった）。着地できないので先に止める。
+fn ensure_target_outside_source(from: &str, target: &str) -> Result<()> {
+    if from != "/" {
+        if target == from {
+            bail!("移動元と移動先が同じです（{target}）。");
+        }
+        if target.strip_prefix(from).is_some_and(|rest| rest.starts_with('/')) {
+            bail!("フォルダ {from} の中へは入れられません（{target}）。先に外へ出してください。");
+        }
+    }
+    Ok(())
+}
+
 async fn cmd_mv(from: &str, to: &str, json: bool) -> Result<()> {
     let client = api().await?;
     let from_norm = terabox_core::vfs::normalize_path(from);
     let (dest_dir, new_name) = resolve_mv_target(&client, from, to).await?;
     let same_dir = terabox_core::vfs::parent_path(&from_norm) == dest_dir;
+    let target = if dest_dir == "/" {
+        format!("/{new_name}")
+    } else {
+        format!("{dest_dir}/{new_name}")
+    };
+    ensure_target_outside_source(&from_norm, &target)?;
 
     // 名前だけ変える経路は `opera=rename`（実測で形式が確定している）。
     // フォルダをまたぐ場合は `opera=move`。
@@ -1842,11 +1871,6 @@ async fn cmd_mv(from: &str, to: &str, json: bool) -> Result<()> {
             .map_err(map_session_error)?;
     }
 
-    let target = if dest_dir == "/" {
-        format!("/{new_name}")
-    } else {
-        format!("{dest_dir}/{new_name}")
-    };
     if json {
         println!(
             "{}",
@@ -1877,16 +1901,18 @@ async fn cmd_cp(from: &str, to: &str, json: bool) -> Result<()> {
         );
     }
 
-    client
-        .copy_entry(&from_norm, &dest_dir, &new_name)
-        .await
-        .map_err(map_session_error)?;
-
     let target = if dest_dir == "/" {
         format!("/{new_name}")
     } else {
         format!("{dest_dir}/{new_name}")
     };
+    ensure_target_outside_source(&from_norm, &target)?;
+
+    client
+        .copy_entry(&from_norm, &dest_dir, &new_name)
+        .await
+        .map_err(map_session_error)?;
+
     if json {
         println!(
             "{}",
@@ -3138,8 +3164,7 @@ mod tests {
     }
 
     #[test]
-    fn upload_source_rejects_directory_and_missing_path() {
-        let base = std::env::temp_dir().join("tbx-put-src-check");
+    fn upload_source_rejects_directory_and_missing_path() {        let base = std::env::temp_dir().join("tbx-put-src-check");
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("dir")).expect("作業ディレクトリを作れる");
         std::fs::write(base.join("dir/file.txt"), b"x").expect("ファイルを書ける");
@@ -3154,4 +3179,19 @@ mod tests {
         ensure_upload_source(&base.join("dir/file.txt")).expect("ファイルは通す");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn target_inside_source_is_refused() {
+        // 自分自身と同じ場所。
+        assert!(ensure_target_outside_source("/a", "/a").is_err());
+        // 自分の内側。
+        assert!(ensure_target_outside_source("/a", "/a/b").is_err());
+        assert!(ensure_target_outside_source("/a/b", "/a/b/c/d").is_err());
+        // 兄弟・別名は通す（前方一致だけで弾かない）。
+        assert!(ensure_target_outside_source("/a", "/ab").is_ok());
+        assert!(ensure_target_outside_source("/a", "/b/a").is_ok());
+        assert!(ensure_target_outside_source("/a", "/").is_ok());
+        // ルートは分解できないので判定しない。
+        assert!(ensure_target_outside_source("/", "/x").is_ok());
     }
