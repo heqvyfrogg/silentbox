@@ -1158,7 +1158,10 @@ async fn cmd_get(
 
     let outcome = downloader
         .download(&dlink, &req, &mut ledger, |p| match p {
-            Progress::Note(text) => eprintln!("{text}"),
+            // バー（`\r` 上書き）と同居するため、Note の前に改行を入れて
+            // 前のバーを確定させる。改行が無いと「接続 0 本1 分割・…」の
+            // ように 2 つの文言がつながって出る（実測）。
+            Progress::Note(text) => eprintln!("\n{text}"),
             other => eprint!("\r{}", format::progress_line(&other)),
         })
         .await;
@@ -1380,7 +1383,10 @@ async fn cmd_put(local: PathBuf, remote: &str, name: Option<String>, json: bool)
 
     let outcome = uploader
         .upload(&req, &mut ledger, |p| match p {
-            Progress::Note(text) => eprintln!("{text}"),
+            // バー（`\r` 上書き）と同居するため、Note の前に改行を入れて
+            // 前のバーを確定させる。改行が無いと「接続 0 本1 分割・…」の
+            // ように 2 つの文言がつながって出る（実測）。
+            Progress::Note(text) => eprintln!("\n{text}"),
             other => eprint!("\r{}", format::progress_line(&other)),
         })
         .await;
