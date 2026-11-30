@@ -85,6 +85,21 @@ pub fn sort(plan: &mut Plan) {
 }
 
 #[cfg(test)]
+    #[test]
+    fn page_may_have_more_falls_back_to_full_page() {
+        // サーバが `has_more` を返さない（実測）ときは満杯のページを続きの兆候にする。
+        assert!(page_may_have_more(1000, 1000, None));
+        assert!(!page_may_have_more(5, 1000, None));
+        assert!(!page_may_have_more(0, 1000, None));
+    }
+
+    #[test]
+    fn page_may_have_more_prefers_server_hint() {
+        // 明示があればそれに従う（満杯でも 0 なら打ち切り）。
+        assert!(!page_may_have_more(1000, 1000, Some(0)));
+        assert!(page_may_have_more(1, 1000, Some(1)));
+    }
+
 mod tests {
     use super::*;
 
@@ -160,3 +175,19 @@ mod tests {
         assert!(plan.files.is_empty(), "名前が決められない項目は落とさない");
     }
 }
+
+/// 一覧の 1 ページが「まだ続きがあるか」を判定する。
+///
+/// サーバは `/api/list` に `has_more` を返さない（実測: 5 件のフォルダでも
+/// `null`）。`has_more` が来ればそれに従い、来なければ「要求した件数だけ
+/// 返ってきたか」で判定する（ページが満杯なら次のページを試す）。
+/// 満杯でなければ打ち切り。
+pub fn page_may_have_more(list_len: usize, page_size: u32, has_more: Option<i64>) -> bool {
+    match has_more {
+        // サーバが明示したらそれに従う（0 なら打ち切り）。
+        Some(v) => v != 0,
+        // 明示が無いときは「満杯のページ」を続きの兆候とみなす。
+        None => list_len >= page_size as usize,
+    }
+}
+

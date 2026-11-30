@@ -1224,9 +1224,8 @@ async fn download_folder(
                 break;
             }
             walk::extend(&mut plan, &current, &resp.list);
-            let has_more = resp.has_more.unwrap_or(0) != 0;
-            if !has_more {
-                break;
+            // `has_more` は返らない（実測）ため、満杯のページを続きの兆候にする。
+            if !walk::page_may_have_more(resp.list.len(), 1000, resp.has_more) {
             }
             page += 1;
         }
@@ -2337,7 +2336,7 @@ async fn cmd_crypt_migrate(
                         files.push((entry.path.clone(), rel, entry.size));
                     }
                 }
-                if resp.has_more.unwrap_or(0) == 0 {
+                if !walk::page_may_have_more(resp.list.len(), 1000, resp.has_more) {
                     break;
                 }
                 page += 1;
