@@ -879,7 +879,18 @@ impl ApiClient {
             ("uploadid".to_string(), upload_id.to_string()),
             ("block_list".to_string(), block),
         ];
-        self.post_form_json("/api/create", params, Vec::new()).await
+        let value: Value = self.post_form_json("/api/create", params, Vec::new()).await?;
+        // 同名パスが既にあると、サーバは `name_YYYYMMDD_HHMMSS.ext` を作る（実測）。
+        // どの名前で確定したかを追えるように、応答の `path` を DEBUG ログへ出す。
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let keys: Vec<String> = value
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
+            let confirmed = value.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            tracing::debug!(target: "terabox_core::api", ?keys, path = confirmed, "create の応答");
+        }
+        Ok(value)
     }
 
     // ---- jsToken 再取得 ----

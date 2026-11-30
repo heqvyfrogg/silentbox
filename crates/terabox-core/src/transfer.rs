@@ -712,16 +712,33 @@ impl Uploader {
             ledger.update_part(transfer_id, 0, 0, State::Done)?;
         }
 
-        self.api
+        let created = self
+            .api
             .create_file(&remote_path, size, &upload_id, &md5s)
             .await?;
         ledger.set_transfer_state(transfer_id, State::Done, size)?;
+
+        // 同名パスが既にあると、サーバは `name_YYYYMMDD_HHMMSS.ext` を作る（実測）。
+        // 要求した名前と違う名前で確定した場合は、その旨を伝える。黙って
+        // 「アップロードしました: /ovw.bin」と出すと、上書きしたと誤解される。
+        let confirmed = created
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let renamed = !confirmed.is_empty() && confirmed != remote_path;
+        if renamed {
+            on_progress(Progress::Note(format!(
+                "同名のファイルがあったため、{confirmed} として保存しました"
+            )));
+        }
+
         on_progress(Progress::Note(format!(
             "アップロード完了: {remote_path}（{total_parts} パート中 {uploaded} パート送信）"
         )));
 
         Ok(UploadOutcome {
-            remote_path,
+            remote_path: if renamed { confirmed } else { remote_path },
             bytes: size,
             parts_uploaded: uploaded,
             deduplicated: false,
