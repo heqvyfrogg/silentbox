@@ -1752,6 +1752,12 @@ async fn cmd_rm(paths: &[String], json: bool) -> Result<()> {
     // `/api/filemanager?opera=delete` は存在しないパスでも `errno 0` を返す
     // （実測）。そのまま「1 件をゴミ箱へ移動しました」と出すと、消えていない
     // のに消えたと誤解される。先に実在を確かめ、無いものは理由付きで除外する。
+    //
+    // ただしルートは実在する扱いになる（`entry_kind("/")` が合成のフォルダを
+    // 返す）ため、そのまま通すとルート削除の要求を投げてしまう。先に弾く。
+    if normalized.iter().any(|p| p == "/") {
+        bail!("ルート `/` は削除できません。消すフォルダやファイルを指定してください。");
+    }
     let mut existing: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for path in &normalized {
