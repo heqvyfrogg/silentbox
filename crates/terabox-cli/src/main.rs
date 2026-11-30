@@ -241,8 +241,18 @@ enum Command {
     Tui,
     /// 環境と接続を診断する。
     Doctor,
-    /// 未完了の転送を表示する。
-    Transfers,
+    /// 未完了の転送を表示する（`--forget` / `--clear` で記録を捨てられる）。
+    Transfers {
+        /// 指定した ID の記録を消す（サーバ上の未完了転送は消えない）。
+        #[arg(long, value_name = "ID")]
+        forget: Vec<i64>,
+        /// 未完了の記録をすべて消す（`--yes` と併用）。
+        #[arg(long, conflicts_with = "forget")]
+        clear: bool,
+        /// 確認を省略する（`--clear` と併用）。
+        #[arg(long, requires = "clear")]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -505,7 +515,9 @@ async fn run_inner(cli: Cli) -> Result<()> {
         } => cmd_crypt_migrate(&path, apply, delete_source, json).await,
         Command::Tui => cmd_tui().await,
         Command::Doctor => cmd_doctor(json).await,
-        Command::Transfers => cmd_transfers(json),
+        Command::Transfers { forget, clear, yes } => {
+            cmd_transfers(json, &forget, clear, yes)
+        }
     }
 }
 
@@ -2549,7 +2561,52 @@ async fn cmd_tui() -> Result<()> {
     terabox_tui::run(client).await.map_err(|e| anyhow!(e))
 }
 
-fn cmd_transfers(json: bool) -> Result<()> {
+fn cmd_transfers(json: bool, forget: &[i64], clear: bool, yes: bool) -> Result<()> {
+    let mut ledger = Ledger::open(&terabox_core::config::ledger_path()).map_err(|e| anyhow!(e))?;
+
+    // `--clear` は記録を捨てるだけ。サーバ側の未完了転送には触らない。
+    if clear {
+        if !yes {
+            bail!("未完了の記録をすべて消します。実行するには `--yes` を付けてください。");
+        }
+        let ids: Vec<i64> = ledger.unfinished().map_err(|e| anyhow!(e))?.into_iter().map(|r| r.id).collect();
+        for id in &ids {
+            ledger.forget(*id).map_err(|e| anyhow!(e))?;
+        }
+        if json {
+            println!("{}", serde_json::json!({ "cleared": ids.len() }));
+        } else {
+            println!("{} 件の記録を消しました。", ids.len());
+        }
+        return Ok(());
+    }
+
+    if !forget.is_empty() {
+        // 存在しない ID を黙って成功にしない（実測: 999 でも「1 件」と出た）。
+        let mut removed = 0usize;
+        let mut missing: Vec<i64> = Vec::new();
+        for id in forget {
+            let rows = ledger.forget(*id).map_err(|e| anyhow!(e))?;
+            if rows == 0 {
+                missing.push(*id);
+            } else {
+                removed += rows;
+            }
+        }
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({ "forgot": removed, "missing": missing })
+            );
+        } else {
+            println!("{removed} 件の記録を消しました。");
+            if !missing.is_empty() {
+                println!("見つからなかった ID: {missing:?}");
+            }
+        }
+        return Ok(());
+    }
+    let unfinished = ledger.unfinished().map_err(|e| anyhow!(e))?;
     let ledger = Ledger::open(&terabox_core::config::ledger_path()).map_err(|e| anyhow!(e))?;
     let unfinished = ledger.unfinished().map_err(|e| anyhow!(e))?;
     if json {

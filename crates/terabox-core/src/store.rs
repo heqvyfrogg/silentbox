@@ -395,11 +395,15 @@ impl Ledger {
         Ok(out)
     }
 
-    /// 完了済みの記録を削除する。
-    pub fn forget(&mut self, transfer_id: i64) -> Result<(), TbxError> {
-        self.conn
+    /// 転送の記録を削除する。消した行数を返す（0 なら該当なし）。
+    ///
+    /// 呼び出し側が「1 件消した」と表示する前に、実際に存在したかを
+    /// 確かめられるようにする（実測: 存在しない ID でも成功と表示していた）。
+    pub fn forget(&mut self, transfer_id: i64) -> Result<usize, TbxError> {
+        let rows = self
+            .conn
             .execute("DELETE FROM transfer WHERE id = ?1", params![transfer_id])?;
-        Ok(())
+        Ok(rows)
     }
 }
 
@@ -524,6 +528,17 @@ mod tests {
         assert_eq!(unfinished.len(), 1);
     }
 
+    #[test]
+    fn forget_reports_whether_the_row_existed() {
+        // 存在しない ID でも成功と表示していたため、消した行数を返すようにした。
+        let mut ledger = Ledger::open_in_memory().unwrap();
+        let id = ledger
+            .upsert_transfer(Kind::Download, "1", "/a.bin", "C:/tmp/a.bin", 100, 2)
+            .unwrap();
+        assert_eq!(ledger.forget(id).unwrap(), 1);
+        assert_eq!(ledger.forget(id).unwrap(), 0, "2 回目は消す行が無い");
+        assert_eq!(ledger.forget(999).unwrap(), 0);
+    }
     #[test]
     fn changing_connection_count_resets_parts() {
         let mut ledger = Ledger::open_in_memory().unwrap();
