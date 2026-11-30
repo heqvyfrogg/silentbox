@@ -91,7 +91,9 @@ fn main() {
                 match child.try_wait() {
                     Ok(Some(status)) if !status.success() => {
                         log(&format!(
-                            "{} が起動直後に終了しました（終了コード {}）。`tbx doctor` で原因を確認してください",
+                            "{} が起動直後に終了しました（終了コード {}）。\
+                             既にマウント済みなら正常です（`オブジェクト名は既に存在します`）。\
+                             それ以外の原因は `tbx doctor` で確認してください",
                             target.display(),
                             status.code().map(|c| c.to_string()).unwrap_or_else(|| "不明".into())
                         ));
