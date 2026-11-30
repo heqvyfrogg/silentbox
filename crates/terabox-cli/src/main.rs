@@ -1187,7 +1187,18 @@ async fn cmd_get(
     let meta = found;
 
     let dest_dir = output.unwrap_or(cfg.download_dir.clone());
-    std::fs::create_dir_all(&dest_dir)?;
+    // `-o` は保存先ディレクトリ。既存ファイルを渡すと `create_dir_all` が
+    // OS の生エラー（Windows なら os error 183）で落ちる。何を直せばよいかを
+    // 示すため、先に確かめる。
+    if dest_dir.is_file() {
+        bail!(
+            "`-o` には保存先ディレクトリを指定してください（{} はファイルです）。\
+             ファイル名を変えたいときは `--name` を使ってください。",
+            dest_dir.display()
+        );
+    }
+    std::fs::create_dir_all(&dest_dir)
+        .with_context(|| format!("保存先 {} を作れませんでした", dest_dir.display()))?;
     let local_path = dest_dir.join(&file_name);
 
     if restart && local_path.exists() {
