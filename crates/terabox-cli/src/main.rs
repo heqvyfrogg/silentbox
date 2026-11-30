@@ -11,7 +11,7 @@ mod secret;
 mod walk;
 mod which;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -1442,10 +1442,25 @@ async fn download_folder(
     Ok(())
 }
 
-async fn cmd_put(local: PathBuf, remote: &str, name: Option<String>, json: bool) -> Result<()> {
+/// `put` に渡せるローカルパスかを確かめる。
+///
+/// Windows でフォルダを渡すと、開く段階で `os error 5`（アクセス拒否）になり
+/// 何を直せばよいか伝わらない。転送を始める前にここで理由を出す。
+fn ensure_upload_source(local: &Path) -> Result<()> {
     if !local.exists() {
         bail!("{} が見つかりません。", local.display());
     }
+    if local.is_dir() {
+        bail!(
+            "{} はフォルダです。`put` が送れるのはファイルだけです。",
+            local.display()
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_put(local: PathBuf, remote: &str, name: Option<String>, json: bool) -> Result<()> {
+    ensure_upload_source(&local)?;
     let client = api().await?;
     let mut uploader = Uploader::new(client);
     let mut ledger = Ledger::open(&terabox_core::config::ledger_path()).map_err(|e| anyhow!(e))?;
@@ -3122,4 +3137,23 @@ mod tests {
         let dir = vfs::normalize_path("/a/b/");
         assert_eq!(dir, "/a/b");
         assert_eq!("/a/b/x".rsplit('/').next(), Some("x"));
+    }
+
+    #[test]
+    fn upload_source_rejects_directory_and_missing_path() {
+        let base = std::env::temp_dir().join("tbx-put-src-check");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("dir")).expect("作業ディレクトリを作れる");
+        std::fs::write(base.join("dir/file.txt"), b"x").expect("ファイルを書ける");
+
+        // フォルダは OS の生エラーではなく理由を返す。
+        let err = ensure_upload_source(&base.join("dir")).expect_err("フォルダは弾く");
+        assert!(err.to_string().contains("フォルダ"), "{err}");
+        // 無いパスも理由を返す。
+        let err = ensure_upload_source(&base.join("nope")).expect_err("無いパスは弾く");
+        assert!(err.to_string().contains("見つかりません"), "{err}");
+        // 通常のファイルは通す。
+        ensure_upload_source(&base.join("dir/file.txt")).expect("ファイルは通す");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
