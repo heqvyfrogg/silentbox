@@ -243,7 +243,9 @@ APK 側は `/passport/qrcode/info`・`/passport/qrcode/confirm` を使う。
 
 チケットは `passport/login` の **body とクエリの両方**に
 `CaptchaTicket` / `CaptchaExpire` として載せる。片方だけでは 460030 のまま。
-チケットの受理率は 5 割前後で、外れたら新しいセッションで Captcha を取り直す。
+チケットの受理率は 5〜7 割で、外れたら新しいセッションで Captcha を取り直す。
+実測（10 回）では**解答そのものは 10/10 成功**し、チケットが受理されたのは 5 回だった。
+`relation_logid` に 460030 の `request_id_string` を載せても改善しない（8 回中 0）。
 実測では「チケットなしの login が 4 回に 1 回は門を通る」ため、まず素で送り、
 460030 のときだけ Captcha を解く（`tbx login` はこの順序）。
 
