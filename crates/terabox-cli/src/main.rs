@@ -2754,8 +2754,6 @@ fn cmd_transfers(json: bool, forget: &[i64], clear: bool, yes: bool) -> Result<(
         return Ok(());
     }
     let unfinished = ledger.unfinished().map_err(|e| anyhow!(e))?;
-    let ledger = Ledger::open(&terabox_core::config::ledger_path()).map_err(|e| anyhow!(e))?;
-    let unfinished = ledger.unfinished().map_err(|e| anyhow!(e))?;
     if json {
         let rows: Vec<serde_json::Value> = unfinished
             .iter()
