@@ -777,6 +777,23 @@ impl ApiClient {
                 }));
             }
         }
+        // pcs 系は失敗時 `errno` ではなく `error_code` を返すことがある
+        // （dlink で実測）。ここも同じ形を受けられるようにしておく。
+        if let Some(code) = value
+            .get("error_code")
+            .and_then(|v| v.as_i64())
+            .filter(|c| *c != 0)
+        {
+            return Err(TbxError::Api(ApiError {
+                endpoint: "/rest/2.0/pcs/superfile2".into(),
+                errno: code,
+                message: value
+                    .get("error_msg")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                request_id: None,
+            }));
+        }
         Ok(value)
     }
 
