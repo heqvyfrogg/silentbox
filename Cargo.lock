@@ -2862,7 +2862,7 @@ dependencies = [
 
 [[package]]
 name = "terabox-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "terabox-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes",
  "async-trait",
@@ -2926,11 +2926,11 @@ dependencies = [
 
 [[package]]
 name = "terabox-launch"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "terabox-mount"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "terabox-tui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
