@@ -616,7 +616,17 @@ impl Uploader {
             md5s.len()
         )));
 
-        let pre = self.api.precreate(&remote_path, size, &md5s).await?;
+        let pre = self
+            .api
+            .precreate(&remote_path, size, &md5s)
+            .await
+            .map_err(|e| {
+                // 受付が拒否されたまま `pending` を残すと、`tbx transfers` が
+                // 「送信中」と表示し続ける（実測: `need verify` で拒否された
+                // アップロードが 7 件 pending のまま並んだ）。
+                let _ = ledger.set_transfer_state(transfer_id, State::Failed, 0);
+                e
+            })?;
         if pre.is_deduplicated() {
             ledger.set_transfer_state(transfer_id, State::Done, size)?;
             on_progress(Progress::Note(
