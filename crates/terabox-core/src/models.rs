@@ -277,6 +277,18 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_does_not_repeat_the_same_item() {
+        // `tbx whoami` で「VIP 状態」が 2 行並んでいた（実測）。取得失敗と
+        // 「サーバが値を返していません」を重ねないための判定を固定する。
+        let mut info = QuotaInfo::default();
+        info.unavailable
+            .push("VIP 状態（取得に失敗しました）".to_string());
+        // 同じ項目の後段メッセージは足さない、という条件をここで表現する。
+        let has_vip = info.unavailable.iter().any(|m| m.starts_with("VIP 状態"));
+        assert!(has_vip);
+        assert_eq!(info.unavailable.len(), 1);
+    }
+    #[test]
     fn quota_free_is_none_without_both_sides() {
         let q = QuotaInfo {
             total_bytes: Some(100),

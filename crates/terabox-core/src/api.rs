@@ -322,13 +322,22 @@ impl ApiClient {
             }
         }
 
-        if info.is_vip.is_none() {
+        // 同じ項目について「取得に失敗しました」と「値を返していません」の
+        // 2 行が並ぶと、別々の問題のように見える（実測: `tbx whoami` で
+        // VIP 状態が 2 行出ていた）。取得自体が失敗した場合は後段の
+        // 「値を返していません」を重ねない。
+        if info.is_vip.is_none()
+            && !info
+                .unavailable
+                .iter()
+                .any(|m| m.starts_with("VIP 状態"))
+        {
             info.unavailable
                 .push("VIP 状態（サーバが値を返していません）".to_string());
         }
         if info.max_file_size_bytes.is_none() {
             info.unavailable.push(
-                "単一ファイル上限（サーバが明示値を返していません。プランにより変動するため、表示できる値だけを出しています）"
+                "単一ファイル上限（サーバが値を返していません。プラン依存のため未取得）"
                     .to_string(),
             );
         }
