@@ -195,10 +195,10 @@ APK 側は `/passport/qrcode/info`・`/passport/qrcode/confirm` を使う。
 ブラウザも CDP も使わない。非対話環境では `--paste --ndus-stdin` などの
 取り込み経路で `ndus` を直接渡せる。
 
-### 3.5 メール + パスワードの直接ログイン（実測、Captcha で止まる）
+### 3.5 メール + パスワードの直接ログイン（実測で完走）
 
-`tbx login --email <addr> --password-stdin` は要求を組み立てる段階まで実装して
-ある。2026-11-30 に実測した手順は次のとおり。
+`tbx login --email <addr> --password-stdin` で実アカウントのログインが完走する
+（2026-11-30 に実測）。手順は次のとおり。
 
 1. `GET /login` で `pcftoken` と `browserid` を得る（QR と同じ）。
 2. `POST /passport/getpubkey` → `pp1`・`pp2`・`pp3`・`pp4`。
@@ -209,12 +209,16 @@ APK 側は `/passport/qrcode/info`・`/passport/qrcode/confirm` を使う。
    `random`・`seval`・`timestamp`。付けないと `code 2`。
 4. パスワードは `MD5(パスワード) の hex + "32"` を平文にし、上記 RSA で
    PKCS#1 v1.5 暗号化 → base64url。
-   `prand` は `SHA1("web-<seval>-<pwdCipher>-<email>-<browserid>-<random>")` を
-   base64url にした値。
+   `prand` は `SHA1("web-<seval>-<pwdCipher>-<email>-<browserid>-<random>")` の
+   16 進 40 文字。
 5. `POST /passport/login` に上記を送る。`prand` は **SHA1 の 16 進 40 文字**
    （base64url ではない。Web の CryptoJS `SHA1(...).toString()` と同じ形）。
    ここを base64url にすると `code 2`（param err）になる。
-6. `errno 460030`（`errmsg: dragdrop`）が返ったらスライダー Captcha を解く（§3.6）。
+6. `errno 460030`（`errmsg: dragdrop`）が返ったらスライダー Captcha を解いて
+   チケットを添え、再送する（§3.6）。
+7. 成功時の本文は `{code: 0, data: {...}}` で `ndus` は入らない。
+   **`Set-Cookie: ndus=...`** で返るので、そこから取り出す。`data` には
+   `displayName` / `headUrl` / `need_protect` / 国情報が入る。
 
 ### 3.6 スライダー Captcha（`dragdrop`、実測で突破）
 
@@ -242,6 +246,33 @@ APK 側は `/passport/qrcode/info`・`/passport/qrcode/confirm` を使う。
 チケットの受理率は 5 割前後で、外れたら新しいセッションで Captcha を取り直す。
 実測では「チケットなしの login が 4 回に 1 回は門を通る」ため、まず素で送り、
 460030 のときだけ Captcha を解く（`tbx login` はこの順序）。
+
+### 3.7 ログインの `errno` 表（実測 + Web バンドル）
+
+`tmp/wap-login.js` の passportCode（2026-11-30 に取得）と、実アカウント・
+存在しないアドレスでの実測を突き合わせたもの。`describe_login_errno` が同じ表を持つ。
+
+| errno | 意味 |
+|---|---|
+| 10 | メールアドレスの形式が不正 |
+| 11 | メールアドレスが既に使われている |
+| 13 / 14 | トークンが不正 |
+| 17 | メール送信の失敗 |
+| 18 | パスワードが違う |
+| 20 / 21 | メールの紐付け状態 |
+| 27 | アカウントが存在しない |
+| 33 | 送信が頻繁すぎる |
+| 44 | このメールアドレスのアカウントが存在しない（実測: 存在しないアドレス） |
+| 85 / 86 / 87 | アカウントの統合・重複 |
+| 90 / 91 | 凍結・利用停止 |
+| 100 | アクセスが頻繁すぎる |
+| 102 | `hit extra`（実測: ログインを連続送信したとき。数分待つ） |
+| 104 / 106 | スライダー / reCAPTCHA が必要 |
+| 201 / 202 / 203 | リスク判定 |
+| 460020 | 本人確認 |
+| 460030 | スライダー Captcha（`dragdrop`） |
+| 460050 | 多要素認証 |
+| 460051 | Captcha の試行上限 |
 
 ## 4. データ構造（観測）
 

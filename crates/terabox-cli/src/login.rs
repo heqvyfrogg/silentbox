@@ -363,10 +363,7 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<Session,
         match first {
             LoginOutcome::LoggedIn { ndus, .. } => return login_with_paste(ndus, None).await,
             LoginOutcome::Failed { errno, message } => {
-                return Err(format!(
-                    "ログインに失敗しました（errno {errno}: {message}）。\
-                     メールアドレスとパスワードを確認してください。"
-                ))
+                return Err(describe_failure(errno, &message))
             }
             LoginOutcome::CaptchaRequired { .. } => {}
         }
@@ -384,10 +381,7 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<Session,
         {
             LoginOutcome::LoggedIn { ndus, .. } => return login_with_paste(ndus, None).await,
             LoginOutcome::Failed { errno, message } => {
-                return Err(format!(
-                    "ログインに失敗しました（errno {errno}: {message}）。\
-                     メールアドレスとパスワードを確認してください。"
-                ))
+                return Err(describe_failure(errno, &message))
             }
             // チケットが弾かれた。新しいセッションでやり直す。
             LoginOutcome::CaptchaRequired { .. } if attempt < MAX_LOGIN_ATTEMPTS => continue,
@@ -404,9 +398,42 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<Session,
     }))
 }
 
+/// ログイン失敗の `errno` を日本語の説明に変える。
+///
+/// 既知の値は `describe_login_errno` の表から引き、生の `errno` と
+/// サーバの文言も併記する（調査のとき生の値が要るため）。
+fn describe_failure(errno: i64, message: &str) -> String {
+    use terabox_core::password_login::describe_login_errno;
+    let extra = if message.is_empty() {
+        String::new()
+    } else {
+        format!("（サーバの文言: {message}）")
+    };
+    match describe_login_errno(errno) {
+        Some(desc) => format!("ログインに失敗しました。{desc}（errno {errno}）{extra}"),
+        None => format!("ログインに失敗しました（errno {errno}）{extra}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describe_failure_includes_known_and_raw_errno() {
+        // 44 は「アカウントが存在しません」。生の errno とサーバの文言も残す。
+        let msg = describe_failure(44, "user not exist");
+        assert!(msg.contains("アカウントが存在しません"), "{msg}");
+        assert!(msg.contains("errno 44"), "{msg}");
+        assert!(msg.contains("user not exist"), "{msg}");
+        // 未知の値は errno だけを出す。
+        let unknown = describe_failure(12345, "");
+        assert!(unknown.contains("errno 12345"), "{unknown}");
+        assert!(!unknown.contains("（サーバの文言"), "{unknown}");
+        // 102 は実測の throttle。
+        let throttled = describe_failure(102, "hit extra");
+        assert!(throttled.contains("頻繁"), "{throttled}");
+    }
 
     #[test]
     fn normalize_ndus_accepts_plain_and_cookie_header() {

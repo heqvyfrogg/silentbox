@@ -316,6 +316,7 @@ enum MountMode {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let json = cli.json;
 
     if let Some(home) = &cli.home {
         std::env::set_var("TBX_HOME", home);
@@ -324,7 +325,16 @@ fn main() -> Result<()> {
     // アカウント名を 1 回だけ解決し、以降は環境変数から読む。下位モジュールが
     // 独自に解釈しないよう、決定はここで閉じる。
     let home = terabox_core::config::tbx_home();
-    let account = accounts::resolve(&home, cli.account.as_deref()).map_err(|e| anyhow!(e))?;
+    let account = match accounts::resolve(&home, cli.account.as_deref()) {
+        Ok(a) => a,
+        Err(e) => {
+            let err = anyhow!(e);
+            if json {
+                println!("{}", error_json(&err));
+            }
+            return Err(err);
+        }
+    };
     std::env::set_var("TBX_ACCOUNT", &account);
 
     let filter = if cli.verbose {
@@ -346,7 +356,37 @@ fn main() -> Result<()> {
     runtime.block_on(run(cli))
 }
 
+/// `--json` 指定時にエラーを機械可読な形で出す。
+///
+/// `--json` の約束は「標準出力に JSON だけを出す」なので、失敗時も
+/// `Error: ...` ではなく JSON を出す。終了コードは非 0 のまま。
+fn error_json(err: &anyhow::Error) -> String {
+    // 成功時の JSON は素のオブジェクト（`ok` を持たない）なので、失敗も
+    // 同じ形にして `error` の有無だけで判別できるようにする。
+    let payload = serde_json::json!({
+        "error": format!("{err:#}"),
+    });
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| {
+        // シリアライズできないのは異常事態。最低限の形で出す。
+        "{\"error\": \"エラーを JSON にできませんでした\"}".to_string()
+    })
+}
+
 async fn run(cli: Cli) -> Result<()> {
+    let json = cli.json;
+    // `--json` のときは、失敗も JSON で返す。`run_inner` に本体を任せ、
+    // ここでエラーを包み直す。
+    match run_inner(cli).await {
+        Ok(()) => Ok(()),
+        Err(err) if json => {
+            println!("{}", error_json(&err));
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn run_inner(cli: Cli) -> Result<()> {
     let json = cli.json;
     match cli.command {
         Command::Login {
@@ -2624,4 +2664,30 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         println!("{} {name}: {detail}", if *ok { "[ok]" } else { "[--]" });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_json_is_parseable_and_reports_failure() {
+        let err = anyhow!("何かの失敗");
+        let text = error_json(&err);
+        let value: serde_json::Value = serde_json::from_str(&text).expect("JSON として読める");
+        assert_eq!(value["error"], serde_json::json!("何かの失敗"));
+        // 成功時の JSON に `ok` は無いので、失敗側にも足さない。
+        assert!(value.get("ok").is_none(), "{text}");
+    }
+
+    #[test]
+    fn error_json_flattens_context_chain() {
+        // 原因の連鎖は `{err:#}` で 1 本の文にする（読む側が追えるように）。
+        let err = anyhow!("外側").context("内側");
+        let text = error_json(&err);
+        let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let msg = value["error"].as_str().unwrap_or("");
+        assert!(msg.contains("外側"), "{msg}");
+        assert!(msg.contains("内側"), "{msg}");
+    }
 }
