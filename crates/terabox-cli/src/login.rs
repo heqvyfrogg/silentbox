@@ -330,12 +330,16 @@ const MAX_LOGIN_ATTEMPTS: usize = 6;
 pub async fn login_with_password(email: &str, password: &str) -> Result<Session, String> {
     use terabox_core::password_login::{self, LoginOutcome};
 
+    // 進捗を標準エラーへ出す。Captcha の試行は数秒かかり、無言だと
+    // 「固まった」と誤解される（実測で 6 回試行に 10 秒以上かかる）。
+    eprintln!("ログインを試行します（最大 {MAX_LOGIN_ATTEMPTS} 回・Captcha が必要な場合があります）");
+
     // Captcha は「ブラウザセッションを指定しない」発行にする。browserid を
     // Cookie に載せると Captcha 側がそのセッションに結び付き、ログインの
     // 送信と噛み合わない（実測: 通る確率が大きく下がる）。
     //
-    // チケットが弾かれる（460030 が返る）ことがあるため、最大 3 回まで
-    // 新しく解き直して再送する。実測では 1 回目で弾かれても 2〜3 回目で通る。
+    // チケットが弾かれる（460030 が返る）ことがあるため、最大 6 回まで
+    // 新しく解き直して再送する。実測では 1 回目で弾かれても後で通る。
     let mut last_captcha_error: Option<String> = None;
     for attempt in 1..=MAX_LOGIN_ATTEMPTS {
         // 試行ごとに prepare をやり直す。同じ browserid で login を繰り返すと
@@ -368,6 +372,7 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<Session,
             LoginOutcome::CaptchaRequired { .. } => {}
         }
 
+        eprintln!("  {attempt} 回目: Captcha を解きます");
         let ticket = match password_login::solve_captcha("").await {
             Ok(t) => t,
             Err(e) => {
