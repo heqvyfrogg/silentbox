@@ -11,6 +11,7 @@
 
 pub mod api;
 pub mod bootstrap;
+pub mod captcha;
 pub mod config;
 pub mod error;
 pub mod http;

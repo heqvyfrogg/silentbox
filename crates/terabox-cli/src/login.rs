@@ -324,38 +324,84 @@ async fn probe_login_state(ndus: &str) -> String {
 /// 公開鍵の復号・`prand` の計算・パスワードの RSA 暗号化までは実装済み。
 /// `passport/login` が Captcha を要求した場合は、その旨と errno を返す
 /// （Captcha の突破は実装しない）。
+/// パスワードログインの試行回数。Captcha のチケットが弾かれた場合に備える。
+const MAX_LOGIN_ATTEMPTS: usize = 6;
+
 pub async fn login_with_password(email: &str, password: &str) -> Result<Session, String> {
     use terabox_core::password_login::{self, LoginOutcome};
 
-    let (mut request, key) = password_login::prepare(email)
-        .await
-        .map_err(|e| format!("ログインの準備に失敗しました: {e}"))?;
-    let cipher = password_login::encrypt_password(password, &key)
-        .map_err(|e| format!("パスワードを暗号化できませんでした: {e}"))?;
-    request.pwd_cipher = cipher.clone();
-    request.prand = password_login::make_prand(
-        &request.seval,
-        &cipher,
-        &request.email,
-        &request.browserid,
-        request.random,
-    );
+    // Captcha は「ブラウザセッションを指定しない」発行にする。browserid を
+    // Cookie に載せると Captcha 側がそのセッションに結び付き、ログインの
+    // 送信と噛み合わない（実測: 通る確率が大きく下がる）。
+    //
+    // チケットが弾かれる（460030 が返る）ことがあるため、最大 3 回まで
+    // 新しく解き直して再送する。実測では 1 回目で弾かれても 2〜3 回目で通る。
+    let mut last_captcha_error: Option<String> = None;
+    for attempt in 1..=MAX_LOGIN_ATTEMPTS {
+        // 試行ごとに prepare をやり直す。同じ browserid で login を繰り返すと
+        // 2 回目以降が Captcha 連鎖に入り、新しいチケットでも弾かれる（実測）。
+        let (mut request, key) = password_login::prepare(email)
+            .await
+            .map_err(|e| format!("ログインの準備に失敗しました: {e}"))?;
+        let cipher = password_login::encrypt_password(password, &key)
+            .map_err(|e| format!("パスワードを暗号化できませんでした: {e}"))?;
+        request.pwd_cipher = cipher.clone();
+        request.prand = password_login::make_prand(
+            &request.seval,
+            &cipher,
+            &request.email,
+            &request.browserid,
+            request.random,
+        );
 
-    match password_login::submit(&request)
-        .await
-        .map_err(|e| format!("ログイン要求を送れませんでした: {e}"))?
-    {
-        LoginOutcome::LoggedIn { ndus, .. } => login_with_paste(ndus, None).await,
-        LoginOutcome::CaptchaRequired { errno, message } => Err(format!(
-            "サーバが Captcha を要求しました（errno {errno}: {message}）。\
-             この経路は Captcha を解かないと進めないため、tbx では実装していません。\
-             QR ログイン（`tbx login`）か、`--paste` で ndus を渡してください。"
-        )),
-        LoginOutcome::Failed { errno, message } => Err(format!(
-            "ログインに失敗しました（errno {errno}: {message}）。\
-             メールアドレスとパスワードを確認してください。"
-        )),
+        // まずチケットなしで送る。実測では 4 回に 1 回は門が開かずそのまま
+        // アカウント照合まで進む（errno 44）。門が出たときだけ Captcha を解く。
+        // 解いたチケットは 5 割前後で受理されるので、1 試行で 2 手使う。
+        let first = password_login::submit(&request)
+            .await
+            .map_err(|e| format!("ログイン要求を送れませんでした: {e}"))?;
+        match first {
+            LoginOutcome::LoggedIn { ndus, .. } => return login_with_paste(ndus, None).await,
+            LoginOutcome::Failed { errno, message } => {
+                return Err(format!(
+                    "ログインに失敗しました（errno {errno}: {message}）。\
+                     メールアドレスとパスワードを確認してください。"
+                ))
+            }
+            LoginOutcome::CaptchaRequired { .. } => {}
+        }
+
+        let ticket = match password_login::solve_captcha("").await {
+            Ok(t) => t,
+            Err(e) => {
+                last_captcha_error = Some(format!("Captcha を解けませんでした: {e}"));
+                continue;
+            }
+        };
+        match password_login::submit_with_captcha(&request, Some(&ticket))
+            .await
+            .map_err(|e| format!("ログイン要求を送れませんでした: {e}"))?
+        {
+            LoginOutcome::LoggedIn { ndus, .. } => return login_with_paste(ndus, None).await,
+            LoginOutcome::Failed { errno, message } => {
+                return Err(format!(
+                    "ログインに失敗しました（errno {errno}: {message}）。\
+                     メールアドレスとパスワードを確認してください。"
+                ))
+            }
+            // チケットが弾かれた。新しいセッションでやり直す。
+            LoginOutcome::CaptchaRequired { .. } if attempt < MAX_LOGIN_ATTEMPTS => continue,
+            LoginOutcome::CaptchaRequired { errno, message } => {
+                return Err(format!(
+                    "サーバが Captcha を繰り返し要求しました（errno {errno}: {message}）。\
+                     {MAX_LOGIN_ATTEMPTS} 回試しても通りませんでした。時間をおいて再実行してください。"
+                ))
+            }
+        }
     }
+    Err(last_captcha_error.unwrap_or_else(|| {
+        format!("Captcha を {MAX_LOGIN_ATTEMPTS} 回解けませんでした。時間をおいて再実行してください。")
+    }))
 }
 
 #[cfg(test)]

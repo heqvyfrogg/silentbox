@@ -32,6 +32,7 @@ png = "0.18"
 cbc.workspace = true
 sha1.workspace = true
 num-bigint.workspace = true
+zune-jpeg.workspace = true
 
 # 暗号化 VFS（rclone crypt 互換）。既定では含めない。
 aes.workspace = true

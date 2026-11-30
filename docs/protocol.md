@@ -211,12 +211,37 @@ APK 側は `/passport/qrcode/info`・`/passport/qrcode/confirm` を使う。
    PKCS#1 v1.5 暗号化 → base64url。
    `prand` は `SHA1("web-<seval>-<pwdCipher>-<email>-<browserid>-<random>")` を
    base64url にした値。
-5. `POST /passport/login` に上記を送る。
+5. `POST /passport/login` に上記を送る。`prand` は **SHA1 の 16 進 40 文字**
+   （base64url ではない。Web の CryptoJS `SHA1(...).toString()` と同じ形）。
+   ここを base64url にすると `code 2`（param err）になる。
+6. `errno 460030`（`errmsg: dragdrop`）が返ったらスライダー Captcha を解く（§3.6）。
 
-**問題**: 4 を送る前の最小要求でも `errno 460030`（`errmsg: dragdrop`）が返る。
-Web バンドルの errno 表では `captchaVerifyCode: 460030`。つまり Captcha を
-解かない限り、この経路は完走できない。`tbx` は Captcha の突破を実装しないので、
-`--email` はこの errno を受けて「Captcha 要求」として明示的に停止する。
+### 3.6 スライダー Captcha（`dragdrop`、実測で突破）
+
+`/captcha/getslide?type=dragdrop&lang=en&platform=web` で課題を取る。
+
+| フィールド | 内容 |
+|---|---|
+| `challenge_id` | 課題 ID |
+| `master_image` | 背景画像（JPEG data URI、実測 300×220） |
+| `tile_image` | ピース画像（PNG data URI、透過付き 60〜70 px 正方形） |
+| `tile_x` / `tile_y` | ピースの初期位置 |
+
+`POST /captcha/checkslide` の body は
+`challenge_id&delta_x&delta_y&type=dragdrop&platform=web&lang=en` のみ。
+成功すると `data.capt_token`（184 文字）と `data.expire`（epoch 秒）が返る。
+`delta_x` は「穴の左上 x − tile_x」、`delta_y` は「穴の左上 y − tile_y」。
+
+解き方は `crates/terabox-core/src/captcha.rs` の `region_candidates` →
+`weighted_candidates` → `component_candidates` を統合した `merged_candidates`。
+`tile_x`/`tile_y` の近傍は「ピースの置き場所」で受理されないため除外する。
+実測（14 課題）で、受理された位置はすべて置き場所から tile の 1 辺以上離れていた。
+
+チケットは `passport/login` の **body とクエリの両方**に
+`CaptchaTicket` / `CaptchaExpire` として載せる。片方だけでは 460030 のまま。
+チケットの受理率は 5 割前後で、外れたら新しいセッションで Captcha を取り直す。
+実測では「チケットなしの login が 4 回に 1 回は門を通る」ため、まず素で送り、
+460030 のときだけ Captcha を解く（`tbx login` はこの順序）。
 
 ## 4. データ構造（観測）
 

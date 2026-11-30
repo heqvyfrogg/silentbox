@@ -146,7 +146,7 @@ pub async fn prepare(email: &str) -> Result<(LoginRequest, PublicKey), TbxError>
         &format!(
             "{}&email={}",
             common_body(&pcftoken, &browserid)?,
-            urlencoding::encode(&email)
+            urlencoding::encode(email)
         ),
         &cookie_header,
     )
@@ -169,8 +169,9 @@ pub async fn prepare(email: &str) -> Result<(LoginRequest, PublicKey), TbxError>
 
 /// `prand` を計算する（`SHA1("web-<seval>-<pwdCipher>-<email>-<browserid>-<random>")`）。
 ///
-/// 実測した Web バンドルの `m()`（`e+"-"+t+"-"+n+"-"+a+"-"+o+"-"+i` の SHA1）と
-/// 同じ並び。呼び出し順は `("web", seval, pwdCipher, email, browserid, random)`。
+/// Web バンドルの `m()` は CryptoJS の `SHA1(...).toString()` を返す。
+/// 引数なしの `toString()` は **16 進（小文字・40 文字）** であり、
+/// base64 ではない。ここを base64url にすると `code 2`（param err）になる（実測）。
 pub fn make_prand(
     seval: &str,
     pwd_cipher: &str,
@@ -180,8 +181,7 @@ pub fn make_prand(
 ) -> String {
     let joined = format!("web-{seval}-{pwd_cipher}-{email}-{browserid}-{random}");
     let digest = Sha1::digest(joined.as_bytes());
-    let b64 = base64::engine::general_purpose::STANDARD.encode(digest);
-    to_url_safe_base64(&b64)
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// パスワードを RSA で暗号化する。
@@ -189,20 +189,56 @@ pub fn make_prand(
 /// 平文は `md5hex + "32"`（Web バンドルの `i(e)` が MD5 の hex に長さ 2 桁を
 /// 足す処理）と、`encryptRsa` の `2` 番モード（`e = h(md5hex)` を平文にして
 /// `1024 bit` の PKCS#1 v1.5 で暗号化）に合わせる。
+///
+/// 返す形は base64url（`+`→`-`, `/`→`_`）。パディングの `=` は
+/// バンドルの `v(c, 1)` が落とさないので、ここでも残す。
 pub fn encrypt_password(password: &str, key: &PublicKey) -> Result<String, TbxError> {
     let md5 = md5_hex(password.as_bytes());
     let plain = format!("{md5}32");
     let cipher = rsa_pkcs1_v15_encrypt(&plain.into_bytes(), &key.n, &key.e, 128)?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(cipher);
-    Ok(to_url_safe_base64(&b64))
+    Ok(to_url_safe_base64_keep_padding(&b64))
+}
+
+/// 標準 base64 を URL 安全形へ変える（`+/` → `-_`）。`=` は残す。
+pub fn to_url_safe_base64_keep_padding(input: &str) -> String {
+    input.replace('+', "-").replace('/', "_")
+}
+
+/// Captcha のチケット。
+#[derive(Debug, Clone)]
+pub struct CaptchaTicket {
+    /// `checkslide` が返す `capt_token`。
+    pub token: String,
+    /// `expire`（epoch 秒）。
+    pub expire: i64,
+}
+
+/// Captcha を解いてチケットを取る。
+///
+/// `crate::captcha` の画像解析で候補を出し、`checkslide` が受理するまで
+/// 順に試す（多くても 3 回）。
+pub async fn solve_captcha(browserid: &str) -> Result<CaptchaTicket, TbxError> {
+    let (token, expire) = crate::captcha::live_ticket_for(browserid).await?;
+    Ok(CaptchaTicket { token, expire })
 }
 
 /// 要求を送る。
 ///
 /// `errno 460030`（Captcha 必須）は `LoginOutcome::CaptchaRequired` として返す。
+/// `captcha` を渡すと、チケットを **クエリ** に載せる（body でもヘッダでも
+/// 460030 のままだったが、クエリに載せると門が開く。実測 2026-11-30）。
 pub async fn submit(request: &LoginRequest) -> Result<LoginOutcome, TbxError> {
+    submit_with_captcha(request, None).await
+}
+
+/// Captcha のチケットを添えて送る。
+pub async fn submit_with_captcha(
+    request: &LoginRequest,
+    captcha: Option<&CaptchaTicket>,
+) -> Result<LoginOutcome, TbxError> {
     let http = build_client()?;
-    let body = format!(
+    let mut body = format!(
         "{}&prand={}&email={}&pwd={}&seval={}&random={}&timestamp={}&op_type=2&need_merge=0",
         common_body(&request.pcftoken, &request.browserid)?,
         urlencoding::encode(&request.prand),
@@ -216,7 +252,24 @@ pub async fn submit(request: &LoginRequest) -> Result<LoginOutcome, TbxError> {
         "browserid={}; csrfToken={}",
         request.browserid, request.browserid
     );
-    let value = post_form(&http, LOGIN_PATH, &body, &cookie).await?;
+    let extra = match captcha {
+        Some(t) => {
+            // チケットは **body とクエリの両方** に載せる。片方だけだと
+            // 460030 のままだった（実測: 両方載せたときだけ門が開く）。
+            body.push_str(&format!(
+                "&CaptchaTicket={}&CaptchaExpire={}",
+                urlencoding::encode(&t.token),
+                t.expire
+            ));
+            format!(
+                "&CaptchaTicket={}&CaptchaExpire={}",
+                urlencoding::encode(&t.token),
+                t.expire
+            )
+        }
+        None => String::new(),
+    };
+    let value = post_form_with_extra(&http, LOGIN_PATH, &body, &cookie, &extra).await?;
     parse_login(&value)
 }
 
@@ -500,8 +553,8 @@ fn build_client() -> Result<reqwest::Client, TbxError> {
 fn common_body(pcftoken: &str, browserid: &str) -> Result<String, TbxError> {
     Ok(format!(
         "client=web&pass_version={PASS_VERSION}&lang=en&clientfrom=h5&pcftoken={}&browserid={}",
-        urlencoding::encode(&pcftoken),
-        urlencoding::encode(&browserid)
+        urlencoding::encode(pcftoken),
+        urlencoding::encode(browserid)
     ))
 }
 
@@ -511,8 +564,22 @@ async fn post_form(
     body: &str,
     cookie: &str,
 ) -> Result<serde_json::Value, TbxError> {
+    post_form_with_extra(http, path, body, cookie, "").await
+}
+
+/// クエリへ追加パラメータを足して送る。
+///
+/// `extra` は `&k=v` の形（先頭の `&` を含む）。Captcha のチケットは
+/// **クエリ** に載ると門が開く（body とヘッダでは 460030 のまま。実測）。
+async fn post_form_with_extra(
+    http: &reqwest::Client,
+    path: &str,
+    body: &str,
+    cookie: &str,
+    extra: &str,
+) -> Result<serde_json::Value, TbxError> {
     let url = format!(
-        "{ORIGIN}{path}?app_id={APP_ID}&web=1&channel=dubox&clienttype=0"
+        "{ORIGIN}{path}?app_id={APP_ID}&web=1&channel=dubox&clienttype=0{extra}"
     );
     let resp = http
         .post(&url)
@@ -615,14 +682,15 @@ mod tests {
     }
 
     #[test]
-    fn prand_uses_the_joined_shape() {
-        // 実測の形: "web-seval-pwdCipher-email-browserid-random" の SHA1。
+    fn prand_is_hex_of_the_joined_string() {
+        // 実測の形: "web-seval-pwdCipher-email-browserid-random" の SHA1 を
+        // CryptoJS の toString() と同じ 16 進（小文字 40 文字）で返す。
         let prand = make_prand("abc", "cipher", "a@b.c", "bid", 4);
-        let expect = to_url_safe_base64(
-            &base64::engine::general_purpose::STANDARD
-                .encode(Sha1::digest(b"web-abc-cipher-a@b.c-bid-4")),
-        );
+        let digest = Sha1::digest(b"web-abc-cipher-a@b.c-bid-4");
+        let expect: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(prand, expect);
+        assert_eq!(prand.len(), 40, "SHA1 の hex は 40 文字");
+        assert!(prand.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
     #[test]
