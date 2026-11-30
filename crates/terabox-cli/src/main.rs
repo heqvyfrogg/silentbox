@@ -315,7 +315,29 @@ enum MountMode {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    // 引数の解析だけは自分で行う。`Cli::parse()` は誤った引数で
+    // 標準エラーへ英文を出して `exit(2)` するため、`--json` の約束
+    // （標準出力に JSON だけ）を満たせない。
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            // `--help` / `--version` は clap の正常系。そのまま表示して終わる。
+            if matches!(
+                e.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                let _ = e.print();
+                return Ok(());
+            }
+            if wants_json(&std::env::args().collect::<Vec<_>>()) {
+                let payload = serde_json::json!({ "error": e.to_string().trim_end() });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                let _ = e.print();
+            }
+            std::process::exit(2);
+        }
+    };
     let json = cli.json;
 
     if let Some(home) = &cli.home {
@@ -354,6 +376,15 @@ fn main() -> Result<()> {
         .context("非同期ランタイムを作れませんでした")?;
 
     runtime.block_on(run(cli))
+}
+
+/// コマンドライン引数に `--json` が含まれるか（引数解析に失敗したとき用）。
+///
+/// 解析が失敗した時点では `Cli` が無いため、生の引数を見るしかない。
+/// `--json` はグローバル指定なので、位置を問わず効く。
+fn wants_json(args: &[String]) -> bool {
+    args.iter()
+        .any(|a| a == "--json" || a == "--json=true" || a == "--json=1")
 }
 
 /// `--json` 指定時にエラーを機械可読な形で出す。
@@ -2694,3 +2725,14 @@ mod tests {
         assert!(msg.contains("内側"), "{msg}");
     }
 }
+
+    #[test]
+    fn wants_json_detects_global_flag() {
+        // 引数解析に失敗したときは生の引数から `--json` を探す。
+        assert!(wants_json(&["tbx".into(), "--json".into(), "ls".into()]));
+        assert!(wants_json(&["tbx".into(), "ls".into(), "--json".into()]));
+        assert!(wants_json(&["tbx".into(), "--json=true".into()]));
+        assert!(!wants_json(&["tbx".into(), "ls".into()]));
+        // 部分一致は拾わない（`--json-file` のような別オプションを誤認しない）。
+        assert!(!wants_json(&["tbx".into(), "--json-file=x".into()]));
+    }
