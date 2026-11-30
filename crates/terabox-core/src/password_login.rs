@@ -223,6 +223,50 @@ pub async fn solve_captcha(browserid: &str) -> Result<CaptchaTicket, TbxError> {
     Ok(CaptchaTicket { token, expire })
 }
 
+/// ログイン応答から `ndus` を取り出す。
+///
+/// ## 実測（2026-11-30）
+///
+/// 成功時の本文は `{code: 0, data: {...}}` で、`data` に `ndus` は無い。
+/// `ndus` は **`Set-Cookie` で返る**（名前が `ndus`、値が実際のトークン）。
+/// 本文の `data` には `displayName` / `headUrl` / `need_protect` などだけが入る。
+///
+/// そのため本文だけを見て `ndus` を探すと「ndus がありません」で失敗する。
+/// Cookie を先に読み、無ければ本文の `ndus` を見る。
+pub fn extract_ndus(value: &serde_json::Value, set_cookie: &[String]) -> Option<String> {
+    // 1) `Set-Cookie: ndus=...`
+    for raw in set_cookie {
+        let pair = raw.split(';').next().unwrap_or("");
+        if let Some((name, val)) = pair.split_once('=') {
+            if name.trim().eq_ignore_ascii_case("ndus") && !val.trim().is_empty() {
+                return Some(val.trim().to_string());
+            }
+        }
+    }
+    // 2) 本文の `ndus`（トップレベル、または `data` の中）。
+    if let Some(v) = value.get("ndus").and_then(|v| v.as_str()) {
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    value
+        .get("data")
+        .and_then(|d| d.get("ndus"))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string())
+}
+
+/// `Set-Cookie` ヘッダから名前と値を取り出す（`ndus` の受け渡しに使う）。
+pub fn cookies_from_headers(headers: &reqwest::header::HeaderMap) -> Vec<String> {
+    headers
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or("").to_string())
+        .collect()
+}
+
 /// 要求を送る。
 ///
 /// `errno 460030`（Captcha 必須）は `LoginOutcome::CaptchaRequired` として返す。
@@ -269,8 +313,9 @@ pub async fn submit_with_captcha(
         }
         None => String::new(),
     };
-    let value = post_form_with_extra(&http, LOGIN_PATH, &body, &cookie, &extra).await?;
-    parse_login(&value)
+    let (value, set_cookie) = post_form_with_extra(&http, LOGIN_PATH, &body, &cookie, &extra).await?;
+    // `ndus` は本文ではなく `Set-Cookie` で返る（実測）。先に Cookie を見る。
+    parse_login_with_ndus(&value, &set_cookie)
 }
 
 // ---- 応答の解釈（純関数）----
@@ -315,6 +360,55 @@ pub fn parse_prelogin(value: &serde_json::Value) -> Result<PreLogin, TbxError> {
 }
 
 /// `login` の応答を結果へ写す。
+/// 本文から `displayName` を取り出す。
+fn display_name_of(value: &serde_json::Value) -> Option<String> {
+    value
+        .get("data")
+        .and_then(|d| d.get("displayName"))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string())
+}
+/// 本文から `userid` を取り出す（数値でも文字列でも受ける）。
+fn userid_of(value: &serde_json::Value) -> Option<String> {
+    value
+        .get("userid")
+        .or_else(|| value.get("data").and_then(|d| d.get("userid")))
+        .map(|v| match v {
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+}
+/// `Set-Cookie` を加味して応答を解釈する。
+///
+/// `ndus` は本文ではなく `Set-Cookie` で返る（実測）。本文だけを見ると
+/// 成功応答でも「ndus がありません」で失敗する。
+pub fn parse_login_with_ndus(
+    value: &serde_json::Value,
+    set_cookie: &[String],
+) -> Result<LoginOutcome, TbxError> {
+    let cookie_ndus = extract_ndus(value, set_cookie);
+    match parse_login(value) {
+        // 本文に ndus が無くても、Cookie にあれば成功として扱う。
+        Err(TbxError::Other(ref msg)) if msg.contains("ndus") && cookie_ndus.is_some() => {
+            Ok(LoginOutcome::LoggedIn {
+                ndus: cookie_ndus.expect("checked"),
+                userid: userid_of(value),
+                display_name: display_name_of(value),
+            })
+        }
+        Ok(LoginOutcome::LoggedIn { userid, .. }) if cookie_ndus.is_some() => {
+            Ok(LoginOutcome::LoggedIn {
+                ndus: cookie_ndus.expect("checked"),
+                userid,
+                display_name: display_name_of(value),
+            })
+        }
+        other => other,
+    }
+}
+
 pub fn parse_login(value: &serde_json::Value) -> Result<LoginOutcome, TbxError> {
     // 業務エラーは `errno`、passport の一部は `code` で返る。両方見る。
     let errno = value
@@ -564,7 +658,7 @@ async fn post_form(
     body: &str,
     cookie: &str,
 ) -> Result<serde_json::Value, TbxError> {
-    post_form_with_extra(http, path, body, cookie, "").await
+    Ok(post_form_with_extra(http, path, body, cookie, "").await?.0)
 }
 
 /// クエリへ追加パラメータを足して送る。
@@ -577,7 +671,7 @@ async fn post_form_with_extra(
     body: &str,
     cookie: &str,
     extra: &str,
-) -> Result<serde_json::Value, TbxError> {
+    ) -> Result<(serde_json::Value, Vec<String>), TbxError> {
     let url = format!(
         "{ORIGIN}{path}?app_id={APP_ID}&web=1&channel=dubox&clienttype=0{extra}"
     );
@@ -595,6 +689,7 @@ async fn post_form_with_extra(
         .send()
         .await?;
     let status = resp.status();
+    let set_cookie = cookies_from_headers(resp.headers());
     let text = resp.text().await?;
     if !status.is_success() {
         return Err(TbxError::Other(format!(
@@ -603,12 +698,13 @@ async fn post_form_with_extra(
             head(&text, 160)
         )));
     }
-    serde_json::from_str(&text).map_err(|e| {
+    let value = serde_json::from_str(&text).map_err(|e| {
         TbxError::Other(format!(
             "{path} の応答を JSON として読めません: {e}（本文先頭: {}）",
             head(&text, 160)
         ))
-    })
+    })?;
+    Ok((value, set_cookie))
 }
 
 fn collect_set_cookies(headers: &reqwest::header::HeaderMap) -> Vec<String> {
