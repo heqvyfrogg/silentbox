@@ -133,9 +133,9 @@ enum Command {
         /// 既存ファイルがあっても最初から取り直す。
         #[arg(long)]
         restart: bool,
-        /// フォルダ取得時に同時に落とすファイル数。
-        #[arg(long, default_value_t = 2)]
-        jobs: usize,
+        /// フォルダ取得時に同時に落とすファイル数（1〜32）。
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=32))]
+        jobs: u8,
     },
     /// ファイルをアップロードする。
     Put {
@@ -1134,7 +1134,7 @@ async fn cmd_get(
     name: Option<String>,
     conn: Option<u8>,
     restart: bool,
-    jobs: usize,
+    jobs: u8,
     json: bool,
 ) -> Result<()> {
     let client = api().await?;
@@ -1154,7 +1154,7 @@ async fn cmd_get(
             &dest_root,
             conn,
             restart,
-            jobs.max(1),
+            usize::from(jobs),
             json,
         )
         .await;
@@ -1190,7 +1190,7 @@ async fn cmd_get(
                 &dest_root,
                 conn,
                 restart,
-                jobs.max(1),
+                usize::from(jobs),
                 json,
             )
             .await;
