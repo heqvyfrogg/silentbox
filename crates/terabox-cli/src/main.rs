@@ -1663,14 +1663,38 @@ async fn cmd_rm(paths: &[String], json: bool) -> Result<()> {
         .iter()
         .map(|p| terabox_core::vfs::normalize_path(p))
         .collect();
+
+    // `/api/filemanager?opera=delete` は存在しないパスでも `errno 0` を返す
+    // （実測）。そのまま「1 件をゴミ箱へ移動しました」と出すと、消えていない
+    // のに消えたと誤解される。先に実在を確かめ、無いものは理由付きで除外する。
+    let mut existing: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for path in &normalized {
+        match client.entry_kind(path).await {
+            Ok(Some(_)) => existing.push(path.clone()),
+            _ => missing.push(path.clone()),
+        }
+    }
+    if existing.is_empty() {
+        bail!(
+            "削除する項目が見つかりませんでした: {}",
+            missing.join(", ")
+        );
+    }
     client
-        .delete(&normalized)
+        .delete(&existing)
         .await
         .map_err(map_session_error)?;
     if json {
-        println!("{}", serde_json::json!({ "deleted": normalized }));
+        println!(
+            "{}",
+            serde_json::json!({ "deleted": existing, "missing": missing })
+        );
     } else {
-        println!("{} 件をゴミ箱へ移動しました。", normalized.len());
+        println!("{} 件をゴミ箱へ移動しました。", existing.len());
+        if !missing.is_empty() {
+            println!("見つからなかったパス: {}", missing.join(", "));
+        }
     }
     Ok(())
 }
