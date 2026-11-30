@@ -3000,7 +3000,13 @@ async fn cmd_doctor(json: bool) -> Result<()> {
                 let missing = if q.unavailable.is_empty() {
                     "全項目を取得".to_string()
                 } else {
-                    format!("未取得 {} 項目", q.unavailable.len())
+                    // 件数だけでは何が取れていないか分からない。理由まで出す
+                    // （`tbx quota` の「取得できなかった項目」と同じ文面）。
+                    format!(
+                        "未取得 {} 項目: {}",
+                        q.unavailable.len(),
+                        q.unavailable.join(" / ")
+                    )
                 };
                 checks.push(("API /api/quota".into(), true, missing));
             }
