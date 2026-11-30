@@ -1702,10 +1702,32 @@ async fn cmd_rm(paths: &[String], json: bool) -> Result<()> {
 async fn cmd_mkdir(path: &str, json: bool) -> Result<()> {
     let client = api().await?;
     let normalized = terabox_core::vfs::normalize_path(path);
+
+    // 既存の名前を指定すると、サーバは `名前_YYYYMMDD_HHMMSS` という別名の
+    // フォルダを作って `errno 0` を返す（実測: `/gate2` → `/gate2_20261130_232127`）。
+    // 黙って別名を作ると「作成しました: /gate2」と表示しつつ `/gate2` は
+    // 変わらないため、利用者は何が起きたか分からない。先に止める。
+    if let Ok(Some(_)) = client.entry_kind(&normalized).await {
+        bail!(
+            "{normalized} は既に存在します。別の名前を指定してください。"
+        );
+    }
+
     client
         .create_dir(&normalized)
         .await
         .map_err(map_session_error)?;
+
+    // 念のため、作成後のパスが要求した名前か確かめる（サーバが別名を作る場合がある）。
+    let actual = match client.entry_kind(&normalized).await {
+        Ok(Some(entry)) => entry.path,
+        _ => normalized.clone(),
+    };
+    if actual != normalized {
+        bail!(
+            "サーバが {normalized} ではなく {actual} を作成しました。意図した名前になっていません。"
+        );
+    }
     if json {
         println!("{}", serde_json::json!({ "created": normalized }));
     } else {
@@ -1730,6 +1752,14 @@ async fn resolve_mv_target(
     use terabox_core::vfs;
     let from_norm = vfs::normalize_path(from);
     let to_norm = vfs::normalize_path(to);
+
+    // `opera=move` / `opera=copy` は存在しない移動元でも `errno 0` を返す
+    // （実測: `cp /no-such-aaa /dest-bbb` が「複製しました」と表示された）。
+    // 先に実在を確かめ、無ければ止める。
+    if client.entry_kind(&from_norm).await.ok().flatten().is_none() {
+        bail!("移動元または複製元の {from_norm} が見つかりません。");
+    }
+
     let base_name = from_norm
         .rsplit('/')
         .next()
