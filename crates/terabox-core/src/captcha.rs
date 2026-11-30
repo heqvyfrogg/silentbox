@@ -1527,14 +1527,19 @@ pub async fn live_ticket() -> Result<(String, i64), TbxError> {
 /// `getslide` / `checkslide` の Cookie と `devuid` / `cuid` に同じ値を載せる。
 /// これを揃えないと、チケットを付けてもログインの Captcha 門は開かない（実測）。
 pub async fn live_ticket_for(browserid: &str) -> Result<(String, i64), TbxError> {
-    live_ticket_for_with_relation(browserid, "").await
+    let (token, expire, _cookie) = live_ticket_for_with_relation(browserid, "").await?;
+    Ok((token, expire))
 }
 
 /// 指定した `browserid` と同じセッションでチケットを取る（`relation_logid` 付き）。
+///
+/// 戻り値の 3 番目は `checkslide` が返した `Set-Cookie: captcha_ticket`。
+/// ブラウザは Cookie を自動で持ち回るため、これをログインへ送らないと
+/// チケットが結び付かない可能性がある（実測）。
 pub async fn live_ticket_for_with_relation(
     browserid: &str,
     relation: &str,
-) -> Result<(String, i64), TbxError> {
+) -> Result<(String, i64, Option<String>), TbxError> {
     const ORIGIN: &str = "https://www.terabox.com";
     // `relation_logid` は現状 getslide に渡しても受理率が変わらない（実測）。
     // 460030 の応答には関係 ID が含まれないため、将来ここへ繋ぐ余地として残す。
@@ -1589,7 +1594,7 @@ pub async fn live_ticket_for_with_relation(
         let body = format!(
             "challenge_id={id}&delta_x={dx}&delta_y={dy}&type=dragdrop&platform=web&lang=en"
         );
-        let r: serde_json::Value = http
+        let resp = http
             .post(format!("{ORIGIN}/captcha/checkslide"))
             .header(
                 reqwest::header::CONTENT_TYPE,
@@ -1597,16 +1602,31 @@ pub async fn live_ticket_for_with_relation(
             )
             .body(body)
             .send()
-            .await?
-            .json()
             .await?;
+        // 実測: `checkslide` は `Set-Cookie: captcha_ticket=...` を返す。
+        // ブラウザは自動で持ち回るが、実装は `browserid` しか送っていない。
+        let slide_cookie = resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|s| {
+                let pair = s.split(';').next().unwrap_or("");
+                let (name, _) = pair.split_once('=')?;
+                if name.trim().eq_ignore_ascii_case("captcha_ticket") {
+                    Some(pair.trim().to_string())
+                } else {
+                    None
+                }
+            });
+        let r: serde_json::Value = resp.json().await?;
         if r["errno"].as_i64() == Some(0) {
             let token = r["data"]["capt_token"].as_str().unwrap_or("").to_string();
             let expire = r["data"]["expire"].as_i64().unwrap_or(0);
             if token.is_empty() {
                 return Err(TbxError::Other("capt_token が空です".into()));
             }
-            return Ok((token, expire));
+            return Ok((token, expire, slide_cookie));
         }
     }
     Err(TbxError::Other(

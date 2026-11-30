@@ -272,6 +272,12 @@ pub struct CaptchaTicket {
     pub token: String,
     /// `expire`（epoch 秒）。
     pub expire: i64,
+    /// `checkslide` が返した `Set-Cookie: captcha_ticket=...` の `captcha_ticket=値`。
+    ///
+    /// 実測（2026-12-01）: `checkslide` はこの Cookie を返すが、実装は
+    /// `browserid` しか送っていなかった。ブラウザは Cookie を自動で持ち回るため、
+    /// チケットとログイン試行の結び付けにこれが使われている可能性がある。
+    pub cookie: Option<String>,
 }
 
 /// Captcha を解いてチケットを取る。
@@ -279,8 +285,13 @@ pub struct CaptchaTicket {
 /// `crate::captcha` の画像解析で候補を出し、`checkslide` が受理するまで
 /// 順に試す（多くても 3 回）。
 pub async fn solve_captcha(browserid: &str) -> Result<CaptchaTicket, TbxError> {
-    let (token, expire) = crate::captcha::live_ticket_for(browserid).await?;
-    Ok(CaptchaTicket { token, expire })
+    let (token, expire, cookie) =
+        crate::captcha::live_ticket_for_with_relation(browserid, "").await?;
+    Ok(CaptchaTicket {
+        token,
+        expire,
+        cookie,
+    })
 }
 
 /// ログイン応答から `ndus` を取り出す。
@@ -337,6 +348,12 @@ pub async fn submit(request: &LoginRequest) -> Result<LoginOutcome, TbxError> {
 }
 
 /// Captcha のチケットを添えて送る。
+
+/// Captcha のチケットを添えて送る。
+///
+/// `checkslide` が返す `captcha_ticket` Cookie（`captcha.cookie`）も持ち回る。
+/// ブラウザは Cookie を自動で送るが、実装は `browserid` しか送っていなかった
+/// （実測で `checkslide` は `Set-Cookie: captcha_ticket` を返す）。
 pub async fn submit_with_captcha(
     request: &LoginRequest,
     captcha: Option<&CaptchaTicket>,
@@ -352,7 +369,7 @@ pub async fn submit_with_captcha(
         request.random,
         request.timestamp
     );
-    let cookie = format!(
+    let mut cookie = format!(
         "browserid={}; csrfToken={}",
         request.browserid, request.browserid
     );
@@ -365,6 +382,11 @@ pub async fn submit_with_captcha(
                 urlencoding::encode(&t.token),
                 t.expire
             ));
+            if let Some(slide_cookie) = &t.cookie {
+                // `checkslide` が返した `captcha_ticket` を同じセッションとして送る。
+                cookie.push_str("; ");
+                cookie.push_str(slide_cookie);
+            }
             format!(
                 "&CaptchaTicket={}&CaptchaExpire={}",
                 urlencoding::encode(&t.token),
@@ -373,11 +395,11 @@ pub async fn submit_with_captcha(
         }
         None => String::new(),
     };
-    let (value, set_cookie) = post_form_with_extra(&http, LOGIN_PATH, &body, &cookie, &extra).await?;
+    let (value, set_cookie) =
+        post_form_with_extra(&http, LOGIN_PATH, &body, &cookie, &extra).await?;
     // `ndus` は本文ではなく `Set-Cookie` で返る（実測）。先に Cookie を見る。
     parse_login_with_ndus(&value, &set_cookie)
 }
-
 // ---- 応答の解釈（純関数）----
 
 /// `getpubkey` の応答から公開鍵を組み立てる。
