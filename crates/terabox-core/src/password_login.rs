@@ -894,6 +894,39 @@ mod tests {
     }
 
     #[test]
+    fn describe_login_errno_covers_measured_values() {
+        // 実測で見た値（44 / 18 / 102）と、Web バンドルの表にある代表値。
+        assert!(describe_login_errno(44).unwrap().contains("存在しません"));
+        assert!(describe_login_errno(18).unwrap().contains("パスワード"));
+        assert!(describe_login_errno(102).unwrap().contains("頻繁"));
+        assert!(describe_login_errno(460030).unwrap().contains("Captcha"));
+        // 未知の値は None（呼び出し側が生値を出す）。
+        assert!(describe_login_errno(99999).is_none());
+        assert!(describe_login_errno(7).is_none());
+    }
+
+    #[test]
+    fn extract_ndus_prefers_set_cookie() {
+        // 実測: 成功時は Set-Cookie に ndus が入り、本文には無い。
+        let body = serde_json::json!({"code": 0, "data": {"displayName": "x"}});
+        let cookies = vec!["ndus=YqTokenValue".to_string()];
+        assert_eq!(
+            extract_ndus(&body, &cookies).as_deref(),
+            Some("YqTokenValue")
+        );
+        // Cookie が無ければ本文の ndus を見る（将来サーバが本文へ戻した場合）。
+        let with_body = serde_json::json!({"code": 0, "ndus": "FromBody"});
+        assert_eq!(
+            extract_ndus(&with_body, &[]).as_deref(),
+            Some("FromBody")
+        );
+        // どちらも無ければ None。
+        assert_eq!(extract_ndus(&body, &[]), None);
+        // 他の Cookie は拾わない。
+        let other = vec!["PANWEB=1".to_string(), "lang=ja".to_string()];
+        assert_eq!(extract_ndus(&body, &other), None);
+    }
+    #[test]
     fn parse_login_maps_captcha_to_captcha_required() {
         let value: serde_json::Value =
             serde_json::from_str(r#"{"errno":460030,"errmsg":"dragdrop"}"#).unwrap();
