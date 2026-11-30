@@ -1303,6 +1303,15 @@ async fn download_folder(
     json: bool,
 ) -> Result<()> {
     let cfg = config()?;
+    // `-o` は保存先ディレクトリ。既存のファイルを渡すと `create_dir_all` が
+    // OS の生エラー（Windows なら os error 183）で落ちる。何を直せばよいかを
+    // 先に示す（単一ファイルの取得と同じ扱い）。
+    if dest_root.is_file() {
+        bail!(
+            "`-o` には保存先ディレクトリを指定してください（{} はファイルです）。",
+            dest_root.display()
+        );
+    }
     let mut plan = walk::Plan::default();
 
     // 幅優先で辿る。1 ディレクトリ 1000 件ずつページを送る。
