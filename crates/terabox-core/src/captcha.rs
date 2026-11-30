@@ -1338,6 +1338,42 @@ mod tests {
     }
 }
 
+/// `getslide` が課題を返すかだけを確かめる（`doctor` 用・副作用なし）。
+///
+/// `checkslide` は送らない。Captcha を実際に解くと試行回数を消費するため、
+/// 診断では「課題が取れること」だけを見る。
+pub async fn probe_getslide() -> Result<(), TbxError> {
+    const ORIGIN: &str = "https://www.terabox.com";
+    let http = crate::http::client_builder()?
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?;
+    let value: serde_json::Value = http
+        .get(format!(
+            "{ORIGIN}/captcha/getslide?type=dragdrop&lang=en&platform=web"
+        ))
+        .header(
+            reqwest::header::REFERER,
+            format!("{ORIGIN}/anticapt"),
+        )
+        .header(reqwest::header::ORIGIN, ORIGIN)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let data = value
+        .get("data")
+        .ok_or_else(|| TbxError::Other("getslide に data がありません".into()))?;
+    let has_images = data["master_image"].as_str().is_some()
+        && data["tile_image"].as_str().is_some()
+        && data["challenge_id"].as_str().is_some();
+    if !has_images {
+        return Err(TbxError::Other(
+            "getslide が challenge_id / master_image / tile_image を返していません".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 実ネットワークでチケットを 1 つ取る（ブラウザセッションを指定しない版）。
 ///
 /// `browserid` を渡さないと、Captcha が別セッションとして発行され、

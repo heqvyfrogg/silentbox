@@ -2634,6 +2634,17 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         }
     }
 
+    // メール + パスワード経路の Captcha が取れるか。課題の取得だけを見て、
+    // `checkslide` は送らない（診断で試行回数を消費しない）。
+    match terabox_core::captcha::probe_getslide().await {
+        Ok(()) => checks.push((
+            "Captcha API".into(),
+            true,
+            "getslide から課題（challenge_id / 画像）を取得できた".into(),
+        )),
+        Err(e) => checks.push(("Captcha API".into(), false, format!("{e}"))),
+    }
+
     let winfsp = terabox_mount::winfsp_available();
     checks.push((
         "WinFsp".into(),
