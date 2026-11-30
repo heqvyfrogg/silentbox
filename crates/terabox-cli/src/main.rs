@@ -563,6 +563,9 @@ fn map_session_error(e: TbxError) -> anyhow::Error {
         TbxError::Api(ref err) if err.is_not_logged_in() => {
             anyhow!("セッションが失効しています。`tbx login` で再ログインしてください。")
         }
+        // `TbxError::Api` は `ApiError` を source に持つため、`anyhow!(other)` だと
+        // 同じ文言が「Caused by」として二重に出る。文言を 1 回だけ出す。
+        TbxError::Api(err) => anyhow!("{err}"),
         other => anyhow!(other),
     }
 }
