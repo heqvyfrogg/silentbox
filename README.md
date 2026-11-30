@@ -74,7 +74,8 @@ tbx ls /                        # 一覧
 tbx quota                       # 容量・無料枠の内訳・期限
 tbx get "/a/b.bin" -o ./dl      # 分割ダウンロード（中断しても再実行で再開）
 tbx get "/photos" -o ./photos   # フォルダ一括（--jobs で同時数）
-tbx put ./big.iso --remote /bk  # 分割アップロード
+tbx get "/" -o ./all            # ルート直下をまとめて取得
+tbx put ./big.iso --remote /bk  # 分割アップロード（ローカルはファイルのみ）
 tbx mkdir /new-folder          # フォルダを作る
 tbx mv "/old.bin" "/renamed.bin"  # 名前を変える
 tbx mv "/a.bin" "/archive/"      # 別フォルダへ移す
@@ -89,6 +90,7 @@ tbx tui
 
 すべてのコマンドは `--json` で機械可読な出力になる。失敗時は標準出力に
 `{"error": "..."}` を出し、終了コードは非 0 のまま（`error` の有無で判別できる）。
+成功時も標準出力は JSON だけになる（進捗や人間向けの前口上は標準エラーへ回す）。
 
 `--email` は要求の組み立て（公開鍵の AES 復号、パスワードの RSA 暗号化、
 `prand` の計算）に加え、スライダー Captcha の突破まで実装している。
