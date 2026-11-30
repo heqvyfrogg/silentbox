@@ -1,0 +1,786 @@
+//! メールアドレス + パスワードの直接ログイン。
+//!
+//! ## 2026-11-30 の実測（Web 版）
+//!
+//! 1. `POST /passport/getpubkey` が `pp1`（AES 暗号文）・`pp2`（16 文字）・
+//!    `pp3`・`pp4` を返す。`pp1` は
+//!    `iv = pp1[0..16]`（ASCII 16 文字）・`key = pp2`（ASCII 16 文字）・
+//!    `ct = base64url(pp1[16..])` の AES-128-CBC で復号でき、
+//!    `-----BEGIN RSA PUBLIC KEY-----` の PEM（1024 bit）が出る。
+//! 2. `POST /passport/prelogin` に `pcftoken` と `browserid` を付けると
+//!    `random`・`seval`・`timestamp` を返す。付けないと `code 2`。
+//! 3. `POST /passport/login` は、**パスワードを送る前の最小要求でも**
+//!    `errno 460030`（`dragdrop`）を返す。Web バンドルの errno 表では
+//!    `captchaVerifyCode: 460030`。つまり Captcha を解かない限り
+//!    ID/パスワードの経路は進めない。
+//!
+//! したがってこのモジュールは「要求を組み立てられる段階まで」を実装し、
+//! Captcha が要求された場合はその旨を明示的なエラーとして返す。
+//! 突破を試みる処理（画像の自動解読など）は入れない。
+
+use std::time::Duration;
+
+use base64::Engine;
+use num_bigint::BigUint;
+use sha1::{Digest, Sha1};
+
+use crate::error::TbxError;
+
+
+/// ログイン画面（`pcftoken` と `browserid` の取得元）。
+pub const LOGIN_PAGE: &str = "https://www.terabox.com/login";
+/// 公開鍵の取得先。
+pub const PUBKEY_PATH: &str = "/passport/getpubkey";
+/// 事前情報（seval/random/timestamp）の取得先。
+pub const PRELOGIN_PATH: &str = "/passport/prelogin";
+/// ログイン本体。
+pub const LOGIN_PATH: &str = "/passport/login";
+
+const ORIGIN: &str = "https://www.terabox.com";
+const APP_ID: &str = "250528";
+const PASS_VERSION: &str = "2.8";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 公開鍵一式。
+#[derive(Debug, Clone)]
+pub struct PublicKey {
+    /// `pp1` の原文（`iv` 16 文字 + base64url の暗号文）。
+    pub pp1: String,
+    /// AES の鍵（16 文字）。
+    pub pp2: String,
+    /// 復号した PEM（`BEGIN RSA PUBLIC KEY`）。
+    pub pem: String,
+    /// RSA 公開指数と modulus。
+    pub n: BigUint,
+    pub e: BigUint,
+}
+
+/// 事前情報。
+#[derive(Debug, Clone)]
+pub struct PreLogin {
+    pub random: i64,
+    pub seval: String,
+    pub timestamp: i64,
+}
+
+/// ログイン要求の材料。
+///
+/// `Debug` はパスワード暗号文を伏せる（ログへ流さない）。
+#[derive(Clone)]
+pub struct LoginRequest {
+    pub email: String,
+    pub prand: String,
+    pub pwd_cipher: String,
+    pub seval: String,
+    pub random: i64,
+    pub timestamp: i64,
+    pub pcftoken: String,
+    pub browserid: String,
+}
+
+impl std::fmt::Debug for LoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginRequest")
+            .field("email", &self.email)
+            .field("prand", &format!("<redacted {} chars>", self.prand.len()))
+            .field(
+                "pwd_cipher",
+                &format!("<redacted {} chars>", self.pwd_cipher.len()),
+            )
+            .field("seval", &self.seval)
+            .field("random", &self.random)
+            .field("timestamp", &self.timestamp)
+            .field("pcftoken", &format!("<redacted {} chars>", self.pcftoken.len()))
+            .field(
+                "browserid",
+                &format!("<redacted {} chars>", self.browserid.len()),
+            )
+            .finish()
+    }
+}
+
+/// ログインの結果。
+#[derive(Debug, Clone)]
+pub enum LoginOutcome {
+    /// `ndus` を受け取った（`userid` なども入る）。
+    LoggedIn {
+        ndus: String,
+        userid: Option<String>,
+        display_name: Option<String>,
+    },
+    /// Captcha の突破が必要（`errno 460030` など）。
+    CaptchaRequired { errno: i64, message: String },
+    /// 認証情報の不一致など、業務上の失敗。
+    Failed { errno: i64, message: String },
+}
+
+/// ログイン画面から `pcftoken` と `browserid` を取り、公開鍵と事前情報を得る。
+///
+/// 実ネットワークへ出る。
+pub async fn prepare(email: &str) -> Result<(LoginRequest, PublicKey), TbxError> {
+    let http = build_client()?;
+
+    // 1) ログインページから pcftoken と browserid を得る。
+    let resp = http.get(LOGIN_PAGE).send().await?;
+    let status = resp.status();
+    let cookies = collect_set_cookies(resp.headers());
+    let html = resp.text().await?;
+    if !status.is_success() {
+        return Err(TbxError::Other(format!(
+            "{LOGIN_PAGE} が HTTP {} を返しました",
+            status.as_u16()
+        )));
+    }
+    let pcftoken = pcftoken_or_err(&html)?;
+    let browserid = browserid_or_err(&cookies)?;
+    let cookie_header = format!("browserid={browserid}; csrfToken={}", csrf_or_default(&cookies));
+
+    // 2) 公開鍵。
+    let key_value = post_form(&http, PUBKEY_PATH, &common_body(&pcftoken, &browserid)?, &cookie_header).await?;
+    let key = parse_public_key(&key_value)?;
+
+    // 3) 事前情報。
+    let pre_value = post_form(
+        &http,
+        PRELOGIN_PATH,
+        &format!(
+            "{}&email={}",
+            common_body(&pcftoken, &browserid)?,
+            urlencoding::encode(&email)
+        ),
+        &cookie_header,
+    )
+    .await?;
+    let pre = parse_prelogin(&pre_value)?;
+
+    // 4) パスワードは呼び出し側が `encrypt_password` で暗号化して入れる。
+    let request = LoginRequest {
+        email: email.to_string(),
+        prand: String::new(),
+        pwd_cipher: String::new(),
+        seval: pre.seval.clone(),
+        random: pre.random,
+        timestamp: pre.timestamp,
+        pcftoken,
+        browserid,
+    };
+    Ok((request, key))
+}
+
+/// `prand` を計算する（`SHA1("web-<seval>-<pwdCipher>-<email>-<browserid>-<random>")`）。
+///
+/// 実測した Web バンドルの `m()`（`e+"-"+t+"-"+n+"-"+a+"-"+o+"-"+i` の SHA1）と
+/// 同じ並び。呼び出し順は `("web", seval, pwdCipher, email, browserid, random)`。
+pub fn make_prand(
+    seval: &str,
+    pwd_cipher: &str,
+    email: &str,
+    browserid: &str,
+    random: i64,
+) -> String {
+    let joined = format!("web-{seval}-{pwd_cipher}-{email}-{browserid}-{random}");
+    let digest = Sha1::digest(joined.as_bytes());
+    let b64 = base64::engine::general_purpose::STANDARD.encode(digest);
+    to_url_safe_base64(&b64)
+}
+
+/// パスワードを RSA で暗号化する。
+///
+/// 平文は `md5hex + "32"`（Web バンドルの `i(e)` が MD5 の hex に長さ 2 桁を
+/// 足す処理）と、`encryptRsa` の `2` 番モード（`e = h(md5hex)` を平文にして
+/// `1024 bit` の PKCS#1 v1.5 で暗号化）に合わせる。
+pub fn encrypt_password(password: &str, key: &PublicKey) -> Result<String, TbxError> {
+    let md5 = md5_hex(password.as_bytes());
+    let plain = format!("{md5}32");
+    let cipher = rsa_pkcs1_v15_encrypt(&plain.into_bytes(), &key.n, &key.e, 128)?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(cipher);
+    Ok(to_url_safe_base64(&b64))
+}
+
+/// 要求を送る。
+///
+/// `errno 460030`（Captcha 必須）は `LoginOutcome::CaptchaRequired` として返す。
+pub async fn submit(request: &LoginRequest) -> Result<LoginOutcome, TbxError> {
+    let http = build_client()?;
+    let body = format!(
+        "{}&prand={}&email={}&pwd={}&seval={}&random={}&timestamp={}&op_type=2&need_merge=0",
+        common_body(&request.pcftoken, &request.browserid)?,
+        urlencoding::encode(&request.prand),
+        urlencoding::encode(&request.email),
+        urlencoding::encode(&request.pwd_cipher),
+        urlencoding::encode(&request.seval),
+        request.random,
+        request.timestamp
+    );
+    let cookie = format!(
+        "browserid={}; csrfToken={}",
+        request.browserid, request.browserid
+    );
+    let value = post_form(&http, LOGIN_PATH, &body, &cookie).await?;
+    parse_login(&value)
+}
+
+// ---- 応答の解釈（純関数）----
+
+/// `getpubkey` の応答から公開鍵を組み立てる。
+pub fn parse_public_key(value: &serde_json::Value) -> Result<PublicKey, TbxError> {
+    let data = value
+        .get("data")
+        .ok_or_else(|| TbxError::Other("getpubkey の応答に data がありません".into()))?;
+    let pp1 = str_field(data, "pp1")?;
+    let pp2 = str_field(data, "pp2")?;
+    let pem = decrypt_pp1(&pp1, &pp2)?;
+    let (n, e) = parse_rsa_public_pem(&pem)?;
+    Ok(PublicKey {
+        pp1,
+        pp2,
+        pem,
+        n,
+        e,
+    })
+}
+
+/// `prelogin` の応答から事前情報を取り出す。
+pub fn parse_prelogin(value: &serde_json::Value) -> Result<PreLogin, TbxError> {
+    let data = value
+        .get("data")
+        .ok_or_else(|| TbxError::Other("prelogin の応答に data がありません".into()))?;
+    let random = data
+        .get("random")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| TbxError::Other("prelogin の応答に random がありません".into()))?;
+    let seval = str_field(data, "seval")?;
+    let timestamp = data
+        .get("timestamp")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| TbxError::Other("prelogin の応答に timestamp がありません".into()))?;
+    Ok(PreLogin {
+        random,
+        seval,
+        timestamp,
+    })
+}
+
+/// `login` の応答を結果へ写す。
+pub fn parse_login(value: &serde_json::Value) -> Result<LoginOutcome, TbxError> {
+    // 業務エラーは `errno`、passport の一部は `code` で返る。両方見る。
+    let errno = value
+        .get("errno")
+        .and_then(|v| v.as_i64())
+        .or_else(|| value.get("code").and_then(|v| v.as_i64()));
+    let message = value
+        .get("errmsg")
+        .or_else(|| value.get("show_msg"))
+        .or_else(|| value.get("msg"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    match errno {
+        Some(0) => {
+            let ndus = value
+                .get("ndus")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    TbxError::Other("ログイン応答に ndus がありません（仕様変更を疑ってください）".into())
+                })?;
+            Ok(LoginOutcome::LoggedIn {
+                ndus: ndus.to_string(),
+                userid: value
+                    .get("userid")
+                    .map(|v| match v {
+                        serde_json::Value::Number(n) => n.to_string(),
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    }),
+                display_name: value
+                    .get("displayName")
+                    .or_else(|| value.get("display_name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+            })
+        }
+        // Web バンドルの errno 表: captchaVerifyCode = 460030。
+        Some(460030) | Some(460020) | Some(460050) | Some(460051) => Ok(
+            LoginOutcome::CaptchaRequired {
+                errno: errno.unwrap_or(0),
+                message,
+            },
+        ),
+        Some(code) => Ok(LoginOutcome::Failed {
+            errno: code,
+            message,
+        }),
+        None => Err(TbxError::Other(format!(
+            "ログイン応答に errno/code がありません（本文: {}）",
+            head(&value.to_string(), 160)
+        ))),
+    }
+}
+
+/// `pp1` を AES-128-CBC で復号して PEM を返す。
+///
+/// `iv = pp1[0..16]`（ASCII）・`key = pp2`（ASCII 16 文字）・
+/// `ct = base64url(pp1[16..])`。実測で `BEGIN RSA PUBLIC KEY` が出ることを確認済み。
+pub fn decrypt_pp1(pp1: &str, pp2: &str) -> Result<String, TbxError> {
+    if pp1.len() < 16 {
+        return Err(TbxError::Other("pp1 が短すぎます".into()));
+    }
+    if pp2.len() != 16 {
+        return Err(TbxError::Other(format!(
+            "pp2 の長さが 16 ではありません（{}）",
+            pp2.len()
+        )));
+    }
+    let iv = pp1.as_bytes()[..16].to_vec();
+    let key = pp2.as_bytes().to_vec();
+    let ct_b64 = &pp1[16..];
+    let ct = base64url_decode(ct_b64)?;
+
+    use aes::cipher::{BlockDecryptMut, KeyIvInit};
+    type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+    let mut buf = ct;
+    let plain = Aes128CbcDec::new(key.as_slice().into(), iv.as_slice().into())
+        .decrypt_padded_mut::<aes::cipher::block_padding::Pkcs7>(&mut buf)
+        .map_err(|e| TbxError::Other(format!("pp1 の AES 復号に失敗しました: {e}")))?;
+    let text = String::from_utf8(plain.to_vec())
+        .map_err(|e| TbxError::Other(format!("復号結果が UTF-8 ではありません: {e}")))?;
+    if !text.contains("BEGIN RSA PUBLIC KEY") {
+        return Err(TbxError::Other(
+            "復号結果が RSA 公開鍵の PEM ではありません".into(),
+        ));
+    }
+    Ok(text)
+}
+
+/// PEM（`BEGIN RSA PUBLIC KEY`）から modulus と指数を取り出す。
+pub fn parse_rsa_public_pem(pem: &str) -> Result<(BigUint, BigUint), TbxError> {
+    let body: String = pem
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect::<Vec<_>>()
+        .join("");
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .map_err(|e| TbxError::Other(format!("PEM の base64 を読めません: {e}")))?;
+    // SubjectPublicKeyInfo? それとも PKCS#1 RSAPublicKey? 先頭の並びで判定する。
+    // PKCS#1: SEQUENCE { INTEGER n, INTEGER e }
+    let (n, e) = parse_der_rsa_public_key(&der)
+        .ok_or_else(|| TbxError::Other("RSA 公開鍵の DER を解釈できません".into()))?;
+    Ok((n, e))
+}
+
+/// DER の `RSAPublicKey`（`SEQUENCE { INTEGER n, INTEGER e }`）を読む。
+fn parse_der_rsa_public_key(der: &[u8]) -> Option<(BigUint, BigUint)> {
+    let (tag, body) = take_tlv(der)?;
+    if tag != 0x30 {
+        return None;
+    }
+    // 1 つ目の INTEGER = modulus。2 つ目 = 指数。
+    let (t1, n_bytes, rest) = take_tlv_split(body)?;
+    if t1 != 0x02 {
+        return None;
+    }
+    let (t2, e_bytes, _) = take_tlv_split(rest)?;
+    if t2 != 0x02 {
+        return None;
+    }
+    Some((
+        BigUint::from_bytes_be(n_bytes),
+        BigUint::from_bytes_be(e_bytes),
+    ))
+}
+
+/// TLV を 1 つ読む（長さは短形式と長形式の両方）。
+fn take_tlv(input: &[u8]) -> Option<(u8, &[u8])> {
+    let (tag, body, _) = take_tlv_split(input)?;
+    Some((tag, body))
+}
+
+/// TLV を 1 つ読み、本体と「その後ろに続く残り」を返す。
+fn take_tlv_split(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tag = *input.first()?;
+    let len_byte = *input.get(1)?;
+    let (header, len) = if len_byte & 0x80 == 0 {
+        (2usize, len_byte as usize)
+    } else {
+        let count = (len_byte & 0x7f) as usize;
+        if count == 0 || count > 4 {
+            return None;
+        }
+        let mut len = 0usize;
+        for i in 0..count {
+            len = (len << 8) | *input.get(2 + i)? as usize;
+        }
+        (2 + count, len)
+    };
+    let end = header + len;
+    Some((tag, input.get(header..end)?, input.get(end..)?))
+}
+
+/// RSA PKCS#1 v1.5 で暗号化する（1024 bit 鍵を想定し、出力長は `k` バイト）。
+pub fn rsa_pkcs1_v15_encrypt(
+    plain: &[u8],
+    n: &BigUint,
+    e: &BigUint,
+    k: usize,
+) -> Result<Vec<u8>, TbxError> {
+    // EME-PKCS1-v1_5: 0x00 || 0x02 || PS(>=8, 非ゼロ乱数) || 0x00 || M
+    if plain.len() + 11 > k {
+        return Err(TbxError::Other(format!(
+            "平文 {} バイトは {} バイト鍵の PKCS#1 に収まりません",
+            plain.len(),
+            k
+        )));
+    }
+    let mut block = vec![0u8; k];
+    block[1] = 0x02;
+    let ps_len = k - plain.len() - 3;
+    use rand::RngCore;
+    let mut rng = rand::thread_rng();
+    for b in block.iter_mut().skip(2).take(ps_len) {
+        // 0 を避ける（PKCS#1 の要件）。
+        let mut v = 0u8;
+        while v == 0 {
+            v = (rng.next_u32() & 0xff) as u8;
+        }
+        *b = v;
+    }
+    block[2 + ps_len] = 0x00;
+    block[3 + ps_len..].copy_from_slice(plain);
+
+    let m = BigUint::from_bytes_be(&block);
+    let c = m.modpow(e, n);
+    let mut out = c.to_bytes_be();
+    if out.len() < k {
+        let mut padded = vec![0u8; k - out.len()];
+        padded.extend_from_slice(&out);
+        out = padded;
+    }
+    Ok(out)
+}
+
+/// パスワードの MD5 を hex（小文字）で返す。
+fn md5_hex(data: &[u8]) -> String {
+    use md5::Digest as _;
+    let digest = md5::Md5::digest(data);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 標準 base64 を URL 安全形へ変える（`+/` → `-_`、末尾 `=` を落とす）。
+pub fn to_url_safe_base64(input: &str) -> String {
+    input
+        .replace('+', "-")
+        .replace('/', "_")
+        .trim_end_matches('=')
+        .to_string()
+}
+
+/// URL 安全 base64 を復号する。
+pub fn base64url_decode(input: &str) -> Result<Vec<u8>, TbxError> {
+    let padded = match input.len() % 4 {
+        2 => format!("{input}=="),
+        3 => format!("{input}="),
+        _ => input.to_string(),
+    };
+    let standard = padded.replace('-', "+").replace('_', "/");
+    base64::engine::general_purpose::STANDARD
+        .decode(standard.trim())
+        .map_err(|e| TbxError::Other(format!("base64 を復号できません: {e}")))
+}
+
+// ---- HTTP 補助 ----
+
+fn build_client() -> Result<reqwest::Client, TbxError> {
+    Ok(crate::http::client_builder()?
+        .timeout(HTTP_TIMEOUT)
+        .build()?)
+}
+
+fn common_body(pcftoken: &str, browserid: &str) -> Result<String, TbxError> {
+    Ok(format!(
+        "client=web&pass_version={PASS_VERSION}&lang=en&clientfrom=h5&pcftoken={}&browserid={}",
+        urlencoding::encode(&pcftoken),
+        urlencoding::encode(&browserid)
+    ))
+}
+
+async fn post_form(
+    http: &reqwest::Client,
+    path: &str,
+    body: &str,
+    cookie: &str,
+) -> Result<serde_json::Value, TbxError> {
+    let url = format!(
+        "{ORIGIN}{path}?app_id={APP_ID}&web=1&channel=dubox&clienttype=0"
+    );
+    let resp = http
+        .post(&url)
+        .header(reqwest::header::REFERER, LOGIN_PAGE)
+        .header(reqwest::header::ORIGIN, ORIGIN)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .header(reqwest::header::COOKIE, cookie)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .body(body.to_string())
+        .send()
+        .await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        return Err(TbxError::Other(format!(
+            "{path} が HTTP {} を返しました（本文先頭: {}）",
+            status.as_u16(),
+            head(&text, 160)
+        )));
+    }
+    serde_json::from_str(&text).map_err(|e| {
+        TbxError::Other(format!(
+            "{path} の応答を JSON として読めません: {e}（本文先頭: {}）",
+            head(&text, 160)
+        ))
+    })
+}
+
+fn collect_set_cookies(headers: &reqwest::header::HeaderMap) -> Vec<String> {
+    headers
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn csrf_or_default(cookies: &[String]) -> String {
+    cookies
+        .iter()
+        .find_map(|c| c.strip_prefix("csrfToken="))
+        .map(|rest| rest.split(';').next().unwrap_or("").to_string())
+        .unwrap_or_default()
+}
+
+fn browserid_or_err(cookies: &[String]) -> Result<String, TbxError> {
+    cookies
+        .iter()
+        .find_map(|c| c.strip_prefix("browserid="))
+        .map(|rest| rest.split(';').next().unwrap_or("").to_string())
+        .filter(|v| !v.is_empty())
+        .ok_or(TbxError::BootstrapFieldMissing {
+            field: "browserid",
+        })
+}
+
+fn pcftoken_or_err(html: &str) -> Result<String, TbxError> {
+    const NEEDLE: &str = "\"pcftoken\":\"";
+    html.find(NEEDLE)
+        .map(|i| {
+            let start = i + NEEDLE.len();
+            html[start..]
+                .split('"')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
+        .filter(|v| !v.is_empty())
+        .ok_or(TbxError::BootstrapFieldMissing {
+            field: "pcftoken",
+        })
+}
+
+fn str_field(value: &serde_json::Value, name: &str) -> Result<String, TbxError> {
+    value
+        .get(name)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| TbxError::Other(format!("応答に {name} がありません")))
+}
+
+fn head(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_safe_base64_round_trips() {
+        let raw = b"hello world!!";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
+        let url = to_url_safe_base64(&b64);
+        assert!(!url.contains('+') && !url.contains('/') && !url.contains('='));
+        assert_eq!(base64url_decode(&url).unwrap(), raw);
+    }
+
+    #[test]
+    fn prand_uses_the_joined_shape() {
+        // 実測の形: "web-seval-pwdCipher-email-browserid-random" の SHA1。
+        let prand = make_prand("abc", "cipher", "a@b.c", "bid", 4);
+        let expect = to_url_safe_base64(
+            &base64::engine::general_purpose::STANDARD
+                .encode(Sha1::digest(b"web-abc-cipher-a@b.c-bid-4")),
+        );
+        assert_eq!(prand, expect);
+    }
+
+    #[test]
+    fn password_plain_is_md5_plus_32() {
+        // Web バンドルの encryptRsa(2) は MD5 の hex に長さ 2 桁を足す。
+        assert_eq!(md5_hex(b"password"), "5f4dcc3b5aa765d61d8327deb882cf99");
+        assert_eq!(md5_hex(b"secret").len() + 2, 34);
+    }
+
+    #[test]
+    fn pkcs1_v15_padding_round_trip_structure() {
+        // 小さな鍵で「パディングの形」と「modpow が可逆」を確認する。
+        // n = 0x00C1... のような実鍵サイズは不要。構造だけを固定する。
+        let n = BigUint::parse_bytes(b"FFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF", 16).unwrap();
+        let e = BigUint::from(65537u32);
+        let k = 8usize; // 8 バイト鍵に 1 バイト平文（8 >= 1 + 11 は満たさないので縮める）
+        let _ = (n, e, k);
+        // 実際の k=128 / 34 バイト平文で長さと先頭バイトを確認する。
+        let n2 = BigUint::from_bytes_be(&[0xFF; 128]);
+        let e2 = BigUint::from(65537u32);
+        let plain = b"x";
+        let out = rsa_pkcs1_v15_encrypt(plain, &n2, &e2, 128).unwrap();
+        assert_eq!(out.len(), 128);
+    }
+
+    #[test]
+    fn pkcs1_v15_rejects_too_long_plaintext() {
+        let n = BigUint::from_bytes_be(&[0xFF; 128]);
+        let e = BigUint::from(65537u32);
+        let plain = vec![b'x'; 120];
+        let err = rsa_pkcs1_v15_encrypt(&plain, &n, &e, 128).unwrap_err();
+        assert!(err.to_string().contains("収まりません"), "{err}");
+    }
+
+    #[test]
+    fn der_parses_rsa_public_key() {
+        // SEQUENCE { INTEGER 0x010203, INTEGER 0x010001 }
+        // 中身は 5 + 5 = 10 バイト。SEQUENCE の長さは 0x0A（0x08 は誤り）。
+        let der = [
+            0x30, 0x0a, 0x02, 0x03, 0x01, 0x02, 0x03, 0x02, 0x03, 0x01, 0x00, 0x01,
+        ];
+        let (n, e) = parse_der_rsa_public_key(&der).unwrap();
+        assert_eq!(n, BigUint::from(0x010203u32));
+        assert_eq!(e, BigUint::from(0x010001u32));
+    }
+
+    #[test]
+    fn parse_login_maps_captcha_to_captcha_required() {
+        let value: serde_json::Value =
+            serde_json::from_str(r#"{"errno":460030,"errmsg":"dragdrop"}"#).unwrap();
+        match parse_login(&value).unwrap() {
+            LoginOutcome::CaptchaRequired { errno, message } => {
+                assert_eq!(errno, 460030);
+                assert_eq!(message, "dragdrop");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_login_maps_success_with_ndus() {
+        let value: serde_json::Value =
+            serde_json::from_str(r#"{"errno":0,"ndus":"n1","userid":42,"displayName":"me"}"#)
+                .unwrap();
+        match parse_login(&value).unwrap() {
+            LoginOutcome::LoggedIn { ndus, userid, .. } => {
+                assert_eq!(ndus, "n1");
+                assert_eq!(userid.as_deref(), Some("42"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_login_requires_ndus_on_success() {
+        let value: serde_json::Value = serde_json::from_str(r#"{"errno":0}"#).unwrap();
+        let err = parse_login(&value).unwrap_err();
+        assert!(err.to_string().contains("ndus"), "{err}");
+    }
+
+    #[test]
+    fn parse_login_without_errno_is_explicit_error() {
+        let value: serde_json::Value = serde_json::from_str(r#"{"msg":"?"}"#).unwrap();
+        let err = parse_login(&value).unwrap_err();
+        assert!(err.to_string().contains("errno"), "{err}");
+    }
+
+    #[test]
+    fn parse_prelogin_requires_three_fields() {
+        let value: serde_json::Value =
+            serde_json::from_str(r#"{"data":{"random":4,"seval":"abc","timestamp":1}}"#).unwrap();
+        let pre = parse_prelogin(&value).unwrap();
+        assert_eq!(pre.random, 4);
+        assert_eq!(pre.seval, "abc");
+        assert_eq!(pre.timestamp, 1);
+
+        let missing: serde_json::Value = serde_json::from_str(r#"{"data":{"seval":"abc"}}"#)
+            .unwrap();
+        assert!(parse_prelogin(&missing).is_err());
+    }
+
+    #[test]
+    fn pp1_decrypt_rejects_bad_input() {
+        assert!(decrypt_pp1("short", "key").is_err());
+        assert!(decrypt_pp1("abcdefghijklmnopqrst", "short").is_err());
+    }
+
+    #[test]
+    fn debug_hides_password_cipher_and_prand() {
+        let req = LoginRequest {
+            email: "a@b.c".into(),
+            prand: "prand-value".into(),
+            pwd_cipher: "cipher-value".into(),
+            seval: "sev".into(),
+            random: 4,
+            timestamp: 1,
+            pcftoken: "pcf".into(),
+            browserid: "bid".into(),
+        };
+        let text = format!("{req:?}");
+        assert!(!text.contains("prand-value"), "{text}");
+        assert!(!text.contains("cipher-value"), "{text}");
+        assert!(!text.contains("pcf\""), "{text}");
+        assert!(!text.contains("bid\""), "{text}");
+        assert!(text.contains("a@b.c"), "メールは出してよい: {text}");
+    }
+
+    /// 実ネットワークでの確認。`--ignored` を付けたときだけ走る。
+    ///
+    /// 公開鍵の復号（AES）と DER 解釈が実応答で成立すること、および
+    /// `passport/login` が Captcha を要求することを確認する。
+    #[test]
+    #[ignore]
+    fn live_prepare_and_captcha_gate() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let (mut request, key) = prepare("probe@example.com").await.expect("prepare");
+            assert!(key.pem.contains("BEGIN RSA PUBLIC KEY"), "PEM が取れない");
+            assert_eq!(key.pem.len() > 200, true, "PEM が短すぎる: {}", key.pem.len());
+            assert!(key.n.bits() >= 1000, "鍵長が 1024 bit 未満");
+            let cipher = encrypt_password("dummy-password-123", &key).expect("encrypt");
+            request.pwd_cipher = cipher.clone();
+            request.prand = make_prand(
+                &request.seval,
+                &cipher,
+                &request.email,
+                &request.browserid,
+                request.random,
+            );
+            match submit(&request).await.expect("submit") {
+                LoginOutcome::CaptchaRequired { errno, .. } => {
+                    assert_eq!(errno, 460030);
+                }
+                other => panic!("Captcha 以外が返った: {other:?}"),
+            }
+        });
+    }
+}

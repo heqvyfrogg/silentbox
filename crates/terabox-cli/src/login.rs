@@ -246,13 +246,116 @@ pub async fn login_with_paste(ndus: String, js_token: Option<String>) -> Result<
         }
     }
     if !bootstrap.logged_in {
-        return Err(
-            "ndus は受け取りましたが、ログイン済みと確認できませんでした。TeraBox にログインした状態で ndus を取り直してください。"
-                .into(),
-        );
+        // 失敗の理由を推測で埋めない。取れた事実だけを出す。
+        // `bdstoken` は未ログインでも 32 文字の値が返る（実測）ため、
+        // ログイン判定の決め手は `uk`。加えてサーバ自身の判定
+        // （`/api/list` の errno）を添える。
+        let uk = bootstrap.uk.as_deref().unwrap_or("(なし)");
+        let server_note = probe_login_state(&ndus).await;
+        return Err(format!(
+            "ndus は受け取りましたが、ログイン済みと確認できませんでした。\
+             /main の応答は uk={uk}（0 は未ログイン）・jsToken={} でした。\
+             サーバの /api/list は {server_note}。\
+             Cookie が失効している（ログアウト済み・期限切れ）か、`ndus` の値が途中で切れている可能性があります。\
+             ブラウザで TeraBox にログインし直し、`ndus` を取り直してください。",
+            if bootstrap.js_token.is_some() { "あり" } else { "なし" }
+        ));
     }
     Session::from_bootstrap(&ndus, &bootstrap, DEFAULT_UA)
         .ok_or_else(|| "セッションを組み立てられませんでした（jsToken が取得できません）".to_string())
+}
+
+/// 与えた `ndus` で `/api/list` を 1 回だけ叩き、サーバ自身の判定を返す。
+///
+/// 失敗の理由を推測ではなくサーバの応答（errno と文言）で示すための補助。
+/// 生の Cookie 値は文言に含めない。
+async fn probe_login_state(ndus: &str) -> String {
+    let client = match terabox_core::http::client_builder() {
+        Ok(b) => match b.timeout(Duration::from_secs(20)).build() {
+            Ok(c) => c,
+            Err(e) => return format!("呼び出せませんでした（HTTP クライアント: {e}）"),
+        },
+        Err(e) => return format!("呼び出せませんでした（HTTP クライアント: {e}）"),
+    };
+    let resp = match client
+        .get("https://www.terabox.com/api/list?app_id=250528&dir=/")
+        .header(reqwest::header::USER_AGENT, DEFAULT_UA)
+        .header(
+            reqwest::header::COOKIE,
+            format!("ndus={ndus}; PANWEB=1"),
+        )
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return format!("応答が取れませんでした（{e}）"),
+    };
+    let status = resp.status();
+    let body = match resp.text().await {
+        Ok(t) => t,
+        Err(e) => return format!("本文を読めませんでした（{e}）"),
+    };
+    if !status.is_success() {
+        return format!("HTTP {} を返しました", status.as_u16());
+    }
+    match serde_json::from_str::<serde_json::Value>(&body) {
+        Ok(v) => {
+            let errno = v.get("errno").map(|n| n.to_string()).unwrap_or_else(|| "不明".into());
+            let msg = v
+                .get("errmsg")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .to_string();
+            match errno.as_str() {
+                "-6" => "errno -6（user not login）を返しました".to_string(),
+                "0" => "errno 0（ログイン済みだが /main の uk が 0）を返しました".to_string(),
+                other => format!("errno {other}（{msg}）を返しました"),
+            }
+        }
+        Err(_) => format!(
+            "JSON ではない応答を返しました（先頭: {}）",
+            body.chars().take(80).collect::<String>()
+        ),
+    }
+}
+
+/// メールアドレスとパスワードでログインする。
+///
+/// 公開鍵の復号・`prand` の計算・パスワードの RSA 暗号化までは実装済み。
+/// `passport/login` が Captcha を要求した場合は、その旨と errno を返す
+/// （Captcha の突破は実装しない）。
+pub async fn login_with_password(email: &str, password: &str) -> Result<Session, String> {
+    use terabox_core::password_login::{self, LoginOutcome};
+
+    let (mut request, key) = password_login::prepare(email)
+        .await
+        .map_err(|e| format!("ログインの準備に失敗しました: {e}"))?;
+    let cipher = password_login::encrypt_password(password, &key)
+        .map_err(|e| format!("パスワードを暗号化できませんでした: {e}"))?;
+    request.pwd_cipher = cipher.clone();
+    request.prand = password_login::make_prand(
+        &request.seval,
+        &cipher,
+        &request.email,
+        &request.browserid,
+        request.random,
+    );
+
+    match password_login::submit(&request)
+        .await
+        .map_err(|e| format!("ログイン要求を送れませんでした: {e}"))?
+    {
+        LoginOutcome::LoggedIn { ndus, .. } => login_with_paste(ndus, None).await,
+        LoginOutcome::CaptchaRequired { errno, message } => Err(format!(
+            "サーバが Captcha を要求しました（errno {errno}: {message}）。\
+             この経路は Captcha を解かないと進めないため、tbx では実装していません。\
+             QR ログイン（`tbx login`）か、`--paste` で ndus を渡してください。"
+        )),
+        LoginOutcome::Failed { errno, message } => Err(format!(
+            "ログインに失敗しました（errno {errno}: {message}）。\
+             メールアドレスとパスワードを確認してください。"
+        )),
+    }
 }
 
 #[cfg(test)]

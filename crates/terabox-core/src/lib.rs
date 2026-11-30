@@ -15,6 +15,7 @@ pub mod config;
 pub mod error;
 pub mod http;
 pub mod models;
+pub mod password_login;
 pub mod percent;
 pub mod qrlogin;
 pub mod session;

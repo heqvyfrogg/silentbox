@@ -65,6 +65,14 @@ enum Command {
         /// `ndus` Cookie を指定ファイルから非対話で読み込む。
         #[arg(long, conflicts_with = "ndus_stdin")]
         ndus_file: Option<PathBuf>,
+        /// メールアドレス + パスワードで直接ログインする（`--password-stdin` と併用）。
+        ///
+        /// サーバが Captcha を要求した場合は、その旨のエラーで止まる（突破はしない）。
+        #[arg(long, conflicts_with_all = ["paste", "ndus_stdin", "ndus_file"])]
+        email: Option<String>,
+        /// `--email` のパスワードを標準入力から読む（履歴・引数に残さない）。
+        #[arg(long, requires = "email")]
+        password_stdin: bool,
         /// 登録するアカウント名。省略時は `--account` の解決結果。
         #[arg(long)]
         name: Option<String>,
@@ -345,6 +353,8 @@ async fn run(cli: Cli) -> Result<()> {
             paste,
             ndus_stdin,
             ndus_file,
+            email,
+            password_stdin,
             name,
             store,
         } => {
@@ -353,6 +363,8 @@ async fn run(cli: Cli) -> Result<()> {
                     paste,
                     ndus_stdin,
                     ndus_file,
+                    email,
+                    password_stdin,
                     name,
                     store,
                 },
@@ -521,12 +533,17 @@ struct LoginOptions {
     paste: bool,
     ndus_stdin: bool,
     ndus_file: Option<PathBuf>,
+    email: Option<String>,
+    password_stdin: bool,
     name: Option<String>,
     store: Option<String>,
 }
 
 /// 標準入力やファイルから受け付ける `ndus` 入力の上限（64 KiB）。
 const MAX_NDUS_INPUT_BYTES: usize = 64 * 1024;
+
+/// 標準入力から読むパスワードの上限（8 KiB）。
+const MAX_PASSWORD_INPUT_BYTES: usize = 8 * 1024;
 
 async fn cmd_login(opts: LoginOptions, json: bool) -> Result<()> {
     let home = terabox_core::config::tbx_home();
@@ -542,7 +559,19 @@ async fn cmd_login(opts: LoginOptions, json: bool) -> Result<()> {
         None => secret::StorePreference::Auto,
     };
 
-    let session = if opts.ndus_stdin {
+    let session = if let Some(email) = &opts.email {
+        let password = if opts.password_stdin {
+            read_password_from_stdin()?
+        } else {
+            bail!(
+                "`--email` を使うときは `--password-stdin` も指定してください。\
+                 パスワードを引数で渡す経路は用意していません（履歴・ps から読めるため）。"
+            )
+        };
+        login::login_with_password(email, &password)
+            .await
+            .map_err(|e| anyhow!("{e}"))?
+    } else if opts.ndus_stdin {
         let ndus = read_ndus_from_stdin()?;
         login::login_with_paste(ndus, env_js_token())
             .await
@@ -664,6 +693,28 @@ fn read_ndus_from_stdin() -> Result<String> {
     }
     let text = String::from_utf8(buf).map_err(|_| anyhow!("標準入力が UTF-8 ではありません"))?;
     login::normalize_ndus_input(&text).map_err(|e| anyhow!("{e}"))
+}
+
+/// 標準入力からパスワードを 1 行読む。
+///
+/// 前後の改行・空白だけを落とす（パスワードの内部の空白は保つ）。値を
+/// エラー文・ログに出さない。
+fn read_password_from_stdin() -> Result<String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::io::stdin()
+        .take((MAX_PASSWORD_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .context("標準入力からパスワードを読めませんでした")?;
+    if buf.len() > MAX_PASSWORD_INPUT_BYTES {
+        bail!("標準入力のサイズが上限（8 KiB）を超えています");
+    }
+    let text = String::from_utf8(buf).map_err(|_| anyhow!("標準入力が UTF-8 ではありません"))?;
+    let trimmed = text.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() {
+        bail!("パスワードが空です");
+    }
+    Ok(trimmed.to_string())
 }
 
 fn read_ndus_from_file(path: &std::path::Path) -> Result<String> {

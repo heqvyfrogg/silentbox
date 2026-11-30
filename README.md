@@ -64,6 +64,7 @@ cargo build --release -p terabox-cli --target x86_64-unknown-linux-musl
 ```bash
 tbx login                       # 端末に QR を表示。スマホのアプリで承認すると完了する
 cat ndus.txt | tbx login --paste --ndus-stdin  # 標準入力から非対話で取り込む
+cat pass.txt | tbx login --email me@example.com --password-stdin  # メール+パスワード（Captcha で停止）
 tbx login --name work           # 2 つ目以降のアカウントを追加
 tbx accounts                    # 登録済みの一覧（* が既定、> が使用中）
 tbx use work                    # 既定を切り替え
@@ -82,6 +83,11 @@ tbx tui
 ```
 
 すべてのコマンドは `--json` で機械可読な出力になる。
+
+`--email` は要求の組み立て（公開鍵の AES 復号、パスワードの RSA 暗号化、
+`prand` の計算）まで実装しているが、サーバが `errno 460030`（Captcha 要求）を
+返すため、この経路はそこで明示的に停止する。Captcha の突破は実装していない。
+QR ログインか `--paste` を使ってください。詳細は `docs/protocol.md` 3.5。
 
 WebDAV モードでは、エクスプローラーからの作成・名前変更・コピー・移動を
 通すために LOCK / UNLOCK / PROPPATCH を実装してある。排他はしない

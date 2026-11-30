@@ -195,6 +195,29 @@ APK 側は `/passport/qrcode/info`・`/passport/qrcode/confirm` を使う。
 ブラウザも CDP も使わない。非対話環境では `--paste --ndus-stdin` などの
 取り込み経路で `ndus` を直接渡せる。
 
+### 3.5 メール + パスワードの直接ログイン（実測、Captcha で止まる）
+
+`tbx login --email <addr> --password-stdin` は要求を組み立てる段階まで実装して
+ある。2026-11-30 に実測した手順は次のとおり。
+
+1. `GET /login` で `pcftoken` と `browserid` を得る（QR と同じ）。
+2. `POST /passport/getpubkey` → `pp1`・`pp2`・`pp3`・`pp4`。
+   `pp1` は `iv=pp1[0..16]`（ASCII）・`key=pp2`（ASCII 16 文字）・
+   `ct=base64url(pp1[16..])` の **AES-128-CBC** で復号でき、
+   `-----BEGIN RSA PUBLIC KEY-----`（1024 bit）の PEM が出る。実測で確認済み。
+3. `POST /passport/prelogin`（`pcftoken` と `browserid` 必須）→
+   `random`・`seval`・`timestamp`。付けないと `code 2`。
+4. パスワードは `MD5(パスワード) の hex + "32"` を平文にし、上記 RSA で
+   PKCS#1 v1.5 暗号化 → base64url。
+   `prand` は `SHA1("web-<seval>-<pwdCipher>-<email>-<browserid>-<random>")` を
+   base64url にした値。
+5. `POST /passport/login` に上記を送る。
+
+**問題**: 4 を送る前の最小要求でも `errno 460030`（`errmsg: dragdrop`）が返る。
+Web バンドルの errno 表では `captchaVerifyCode: 460030`。つまり Captcha を
+解かない限り、この経路は完走できない。`tbx` は Captcha の突破を実装しないので、
+`--email` はこの errno を受けて「Captcha 要求」として明示的に停止する。
+
 ## 4. データ構造（観測）
 
 `com.dubox.drive.cloudfile.io.model.Quota`（JADX 8 フィールド + CREATOR）:
