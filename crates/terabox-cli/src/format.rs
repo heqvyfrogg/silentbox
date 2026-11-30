@@ -87,7 +87,8 @@ pub fn entry_line(e: &FsEntry) -> String {
         bytes(e.size)
     };
     format!(
-        "{kind}  {size:>10}  {}  {}",
+        "{kind}  {}  {}  {}",
+        pad_display_right(&size, 10),
         e.mtime_display(),
         e.display_name()
     )

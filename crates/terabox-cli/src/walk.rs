@@ -100,6 +100,7 @@ pub fn sort(plan: &mut Plan) {
         assert!(page_may_have_more(1, 1000, Some(1)));
     }
 
+#[cfg(test)]
 mod tests {
     use super::*;
 
