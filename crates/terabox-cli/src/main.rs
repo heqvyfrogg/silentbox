@@ -1202,6 +1202,9 @@ async fn cmd_get(
     } else {
         target_name
     };
+    // `--name` はファイル名だけを受ける。`../` や `/` を混ぜると `-o` の外へ
+    // 書けてしまう（実測: `--name ../escaped.txt` で保存先の外に作られた）。
+    ensure_local_name(&file_name)?;
 
     let meta = found;
 
@@ -1479,6 +1482,23 @@ async fn download_folder(
         bail!("{} 件の取得に失敗しました", failed.len());
     }
     Ok(())
+}
+
+/// `--name` が保存先ディレクトリの外を指していないか確かめる。
+///
+/// `--name` はファイル名だけを受ける引数だが、`../x` や `sub/x` を渡すと
+/// `-o` の外や新しいサブフォルダへ書けてしまう（実測: `--name ../escaped.txt`
+/// で保存先の 1 つ上に作られた）。区切り文字と親参照を弾く。
+fn ensure_local_name(name: &str) -> Result<()> {
+    use std::path::Component;
+    let mut parts = Path::new(name).components();
+    // 1 個だけの `Normal` 要素に限る（`..`・`/`・`\`・ドライブ名は弾く）。
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => bail!(
+            "`--name` にはファイル名だけを指定してください（{name} に区切り文字や親参照が入っています）。"
+        ),
+    }
 }
 
 /// `put` に渡せるローカルパスかを確かめる。
