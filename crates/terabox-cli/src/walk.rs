@@ -183,6 +183,10 @@ mod tests {
 /// `null`）。`has_more` が来ればそれに従い、来なければ「要求した件数だけ
 /// 返ってきたか」で判定する（ページが満杯なら次のページを試す）。
 /// 満杯でなければ打ち切り。
+///
+/// 使うのは `crypt-migrate` だけ（`crypt` 機能つきのビルド）。
+/// フォルダ取得は空ページが返るまで進める方針なので、ここでは使わない。
+#[cfg_attr(not(feature = "crypt"), allow(dead_code))]
 pub fn page_may_have_more(list_len: usize, page_size: u32, has_more: Option<i64>) -> bool {
     match has_more {
         // サーバが明示したらそれに従う（0 なら打ち切り）。

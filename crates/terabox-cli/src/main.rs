@@ -1141,6 +1141,25 @@ async fn cmd_get(
     let cfg = config()?;
     let normalized = terabox_core::vfs::normalize_path(path);
 
+    // `/` は親を持たないため「親の一覧に載っているか」で判定できない。
+    // ルート直下をまとめて取得したい場合に備え、フォルダとして扱う。
+    if normalized == "/" {
+        if name.is_some() {
+            bail!("`/` に `--name` は使えません。`--output` で保存先を指定してください。");
+        }
+        let dest_root = output.unwrap_or_else(|| cfg.download_dir.clone());
+        return download_folder(
+            &client,
+            "/",
+            &dest_root,
+            conn,
+            restart,
+            jobs.max(1),
+            json,
+        )
+        .await;
+    }
+
     // 指定がフォルダなら一括取得へ回す。判定は「親の一覧に載っているか」で行う。
     let target_name = name
         .clone()
@@ -1301,9 +1320,9 @@ async fn download_folder(
                 break;
             }
             walk::extend(&mut plan, &current, &resp.list);
-            // `has_more` は返らない（実測）ため、満杯のページを続きの兆候にする。
-            if !walk::page_may_have_more(resp.list.len(), 1000, resp.has_more) {
-            }
+            // 続きの有無は `has_more` では分からない（実測: 常に欠落）。空のページが
+            // 返るまで番号を進める。短いページで打ち切ると、サーバが要求より小さい
+            // ページを返したときに一覧が途中で切れるため、ここでは打ち切らない。
             page += 1;
         }
         // 子ディレクトリを積む（深さ優先で回るが、並べ替えで順序を直す）。
@@ -1318,7 +1337,21 @@ async fn download_folder(
     walk::sort(&mut plan);
 
     if plan.files.is_empty() && plan.dirs.is_empty() {
-        println!("{root} は空です。");
+        // `--json` では人間向けの文を出さない（呼び出し側が JSON を読めなくなる）。
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "root": root,
+                    "dest": dest_root.display().to_string(),
+                    "files": 0,
+                    "saved": 0,
+                    "failed": [],
+                })
+            );
+        } else {
+            println!("{root} は空です。");
+        }
         return Ok(());
     }
 
@@ -1332,12 +1365,18 @@ async fn download_folder(
     }
 
     let total = plan.files.len();
-    println!(
+    // `--json` の標準出力は JSON だけにする（前口上を混ぜると読めなくなる）。
+    let announce = format!(
         "{} 件のファイルを {} へ取得します（同時 {} 件）。",
         total,
         dest_root.display(),
         jobs
     );
+    if json {
+        eprintln!("{announce}");
+    } else {
+        println!("{announce}");
+    }
 
     let session = client.session().await;
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(jobs));
