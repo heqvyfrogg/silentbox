@@ -1424,6 +1424,23 @@ async fn cmd_put(local: PathBuf, remote: &str, name: Option<String>, json: bool)
     Ok(())
 }
 
+/// `share --save` に渡す `fs_id` の一覧を検証して返す。
+///
+/// `fs_id` が空の項目が混じると、サーバは空の ID を受け取って何も移さずに
+/// 成功を返す。保存前に弾いて理由を出す（黙って「保存しました」と出さない）。
+fn share_save_ids(entries: &[terabox_core::models::FsEntry]) -> Result<Vec<String>> {
+    if entries.is_empty() {
+        bail!("共有リンクに保存できる項目がありません（一覧が空です）。");
+    }
+    if let Some(bad) = entries.iter().find(|e| e.fs_id.trim().is_empty()) {
+        bail!(
+            "共有リンクの項目 {} に fs_id がありません。保存できません。",
+            bad.server_filename
+        );
+    }
+    Ok(entries.iter().map(|e| e.fs_id.clone()).collect())
+}
+
 async fn cmd_share(url: &str, save: bool, dest: &str, json: bool) -> Result<()> {
     let client = api().await?;
     let info = client.shorturl_info(url).await.map_err(map_session_error)?;
@@ -1438,7 +1455,7 @@ async fn cmd_share(url: &str, save: bool, dest: &str, json: bool) -> Result<()> 
     };
 
     if save {
-        let ids: Vec<String> = entries.iter().map(|e| e.fs_id.clone()).collect();
+        let ids = share_save_ids(&entries)?;
         let dest = terabox_core::vfs::normalize_path(dest);
         client
             .share_transfer(url, &ids, &dest)
