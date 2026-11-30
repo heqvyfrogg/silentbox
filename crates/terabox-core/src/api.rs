@@ -263,6 +263,16 @@ impl ApiClient {
             ("checkfree".to_string(), "1".to_string()),
         ];
         let value: Value = self.get_json("/api/quota", params).await?;
+        // 何が返っているかを `--verbose` で追えるようにする（キー名だけ）。
+        // VIP 状態が取れない原因を調べるのに、生の形が要る（実測では
+        // `/api/user/getinfo` が `errno 2` を返し、quota 側にも VIP 情報が無い）。
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let keys: Vec<String> = value
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
+            tracing::debug!(target: "terabox_core::api", keys = ?keys, "quota の応答キー");
+        }
         let mut info = QuotaInfo::default();
 
         // `/api/quota` は total/used を素直に返すことがある。

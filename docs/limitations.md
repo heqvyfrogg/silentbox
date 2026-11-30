@@ -778,3 +778,17 @@ WinFsp の `DirMarker` は「バッファに収まる範囲で切り詰めて返
   Web バンドルの実装と応答整備に基づく。
 - サーバが `seq` の連番を検証しているか（毎回 +1 以外を試していない）。
 - 25 秒より長いホールドがあるか（2 標本のみ）。
+
+### VIP 状態が取得できない（2026-12-01 実測）
+
+`tbx whoami` / `tbx quota` の VIP 状態は常に「取得に失敗しました」になる。
+
+- `/api/user/getinfo` は本セッションで **`errno 2`**（`指定したファイルまたはフォルダが見つかりません`）を返す。
+  認証済みでもこの応答になるため、VIP 情報の取得先として使えない。
+- `/api/quota` の応答キーは実測で
+  `errmsg / errno / expire / extra / free / newno / request_id / sbox_used / server_time / total / used`。
+  `recmdVip` などの VIP 系キーは**含まれない**。
+- `/passport/account/info`（Web 版が使う経路）は HTTP 400・`code 2` を返す。
+  必要なパラメータ（`pcftoken` や `browserid`）がログイン済みセッションと噛み合っていない。
+
+現状は「取れないものを推定で埋めない」方針のまま、未取得として表示する。
