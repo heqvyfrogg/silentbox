@@ -929,9 +929,13 @@ fn cmd_accounts(json: bool) -> Result<()> {
         return Ok(());
     }
     let active = account_name();
+    // `{:<16}` は文字数で埋めるため、全角を含む列はずれる。表示幅で揃える。
     println!(
-        "{:<4} {:<16} {:<16} {}",
-        "", "名前", "uk", "登録時刻"
+        "{} {} {} {}",
+        format::pad_display("", 4),
+        format::pad_display("名前", 16),
+        format::pad_display("uk", 16),
+        "登録時刻"
     );
     for entry in &index.accounts {
         let marks = [
@@ -943,10 +947,10 @@ fn cmd_accounts(json: bool) -> Result<()> {
             .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "-".to_string());
         println!(
-            "{:<4} {:<16} {:<16} {}",
-            marks,
-            entry.name,
-            entry.uk.as_deref().unwrap_or("-"),
+            "{} {} {} {}",
+            format::pad_display(&marks, 4),
+            format::pad_display(&entry.name, 16),
+            format::pad_display(entry.uk.as_deref().unwrap_or("-"), 16),
             when
         );
     }

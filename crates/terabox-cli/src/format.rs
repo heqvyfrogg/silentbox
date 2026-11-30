@@ -167,6 +167,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pad_display_counts_full_width_as_two() {
+        // 全角 2 文字 = 表示幅 4。`{:<16}` は文字数で数えるため 14 個の空白を
+        // 入れてしまい、見た目が 2 桁ずれる（実測）。
+        let padded = pad_display("名前", 16);
+        // 文字数は 2 + 12 = 14、表示幅は 4 + 12 = 16。
+        assert_eq!(padded.chars().count(), 14, "{padded:?}");
+        // 全角 2 文字（4 桁）+ 空白 12 = 16 桁。
+        assert_eq!(padded.matches(' ').count(), 12, "{padded:?}");
+        assert_eq!(pad_display("abc", 8), "abc     ");
+    }
+
+    #[test]
+    fn pad_display_right_aligns_numbers() {
+        assert_eq!(pad_display_right("7", 5), "    7");
+        // 既に幅以上なら何もしない。
+        assert_eq!(pad_display_right("1234567", 5), "1234567");
+    }
+
+    use super::*;
+
+    #[test]
     fn bytes_units() {
         assert_eq!(bytes(0), "0 B");
         assert_eq!(bytes(1023), "1023 B");
@@ -188,4 +209,32 @@ mod tests {
             assert_eq!(bar(done, 100, 12).chars().count(), 14);
         }
     }
+}
+
+/// 表示幅（全角は 2、半角は 1）で左寄せする。
+///
+/// `format!("{:<16}")` は **文字数** で埋めるため、日本語（全角）を含む列は
+/// 見た目がずれる。`accounts` の表で「名前」列が 16 文字幅に満たない行と
+/// 満たない行で uk 列の位置が変わる（実測: `default` の行だけ 2 桁ずれる）。
+pub fn pad_display(s: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let w = s.width();
+    if w >= width {
+        return s.to_string();
+    }
+    let mut out = s.to_string();
+    out.push_str(&" ".repeat(width - w));
+    out
+}
+
+/// 表示幅で右寄せする（数値の桁揃え用）。
+pub fn pad_display_right(s: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let w = s.width();
+    if w >= width {
+        return s.to_string();
+    }
+    let mut out = " ".repeat(width - w);
+    out.push_str(s);
+    out
 }
