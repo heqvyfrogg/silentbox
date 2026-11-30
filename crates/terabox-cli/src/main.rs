@@ -1026,7 +1026,28 @@ async fn cmd_ls(
         }
     }
     println!();
-    println!("{} 件", resp.list.len());
+    // 打ち切りを見せないと「これで全部」と誤解される。サーバが続きを
+    // 示唆するフィールド（`has_more` / `cursor`）は返らない（実測: どちらも null）。
+    // ちょうど `--num` 件返っただけでは「打ち切り」と「たまたま同数」を
+    // 区別できない。1 件多く要求して確かめる（追加の往復は 1 回だけ）。
+    let has_more = if resp.list.len() >= num as usize {
+        client
+            .list(&normalized, 1, num.saturating_add(1), order, desc)
+            .await
+            .map(|r| r.list.len() > num as usize)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    // ちょうど `--num` 件返っただけでは「打ち切り」と「たまたま同数」を
+    if has_more {
+        println!(
+            "{} 件（続きがあります。`--num` を大きくすると多く表示します）",
+            resp.list.len()
+        );
+    } else {
+        println!("{} 件", resp.list.len());
+    }
     Ok(())
 }
 
