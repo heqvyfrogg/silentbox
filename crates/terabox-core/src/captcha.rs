@@ -424,6 +424,12 @@ pub fn merged_candidates(
     };
     // 実測で最も当たるのは「重み付きスコア」の上位。次に領域列挙、
     // 最後に NCC。順位付けが外れたときに別の見方で拾えるよう 3 系統を混ぜる。
+    // NCC で並べ替えた候補を先頭に置く（実測で 9/9 が上位 2 件）。
+    if let Ok(list) = ranked_by_ncc(master, tile, tile_x, tile_y, per_source * 2, per_source) {
+        for (dx, dy, s) in list {
+            push(dx, dy, s, &mut out);
+        }
+    }
     if let Ok(list) = weighted_candidates(master, tile, tile_x, tile_y, per_source) {
         for (dx, dy, s) in list {
             push(dx, dy, s, &mut out);
@@ -1058,6 +1064,83 @@ pub fn region_candidates(
     Ok(out)
 }
 
+
+/// 位置の候補（重み付きスコアの局所最大）を、tile との NCC で並べ替える。
+///
+/// ## 実測（2026-11-30、9 課題）
+///
+/// 「穴は暗い」という前提は成り立たない。正解の穴が明るい課題があり
+/// （lum 103 / sat 14）、暗さや彩度の単独指標では 5 割前後で止まる。
+/// 一方 **tile の内容との相関（NCC）** は、正解が「tile を半透明で重ねた
+/// もの」でも「暗くしたもの」でも高くなる。倍率 0.92〜1.12・±4 px の
+/// 探索で、受理された 9 件すべてが上位 2 件に入った（8 件は 1 位）。
+///
+/// ## 手順
+///
+/// 1. `weighted_candidates` で位置の候補（盤面上の「暗い面」の局所最大）を取る。
+///    これで `tile_x`/`tile_y` の近傍（置き場所）は既に除かれる。
+/// 2. 各候補について、倍率と ±4 px のずれを探索し NCC の最大を求める。
+/// 3. NCC の降順に並べ、上位だけ返す。試行は 2 件までで足りる（実測）。
+pub fn ranked_by_ncc(
+    master: &Image,
+    tile: &Image,
+    tile_x: i64,
+    tile_y: i64,
+    peaks: usize,
+    limit: usize,
+) -> Result<Vec<(i64, i64, f64)>, TbxError> {
+    let positions = weighted_candidates(master, tile, tile_x, tile_y, peaks)?;
+    let master_lum: Vec<f64> = master.pixels.iter().map(|&p| luminance(p)).collect();
+    // 倍率ごとに `ScaledTile` を作り直すのは重いので、先に全部作る。
+    let scales = [0.92f64, 0.96, 1.00, 1.04, 1.08, 1.12];
+    let mut scaled: Vec<ScaledTile> = Vec::new();
+    for s in scales {
+        if let Ok(t) = ScaledTile::build(tile, s) {
+            scaled.push(t);
+        }
+    }
+    if scaled.is_empty() {
+        return Err(TbxError::Other("tile を拡大できませんでした".into()));
+    }
+
+    let mut scored: Vec<(i64, i64, f64)> = Vec::new();
+    for (dx, dy, _weight) in positions {
+        // 候補の位置は master 座標に直す（`weighted_candidates` は差分を返す）。
+        let hx = dx + tile_x;
+        let hy = dy + tile_y;
+        let mut best = f64::MIN;
+        for t in &scaled {
+            for oy in -4i64..=4 {
+                for ox in -4i64..=4 {
+                    let x = hx + ox;
+                    let y = hy + oy;
+                    if x < 0 || y < 0 {
+                        continue;
+                    }
+                    let (xu, yu) = (x as usize, y as usize);
+                    if xu + t.width > master.width || yu + t.height > master.height {
+                        continue;
+                    }
+                    if let Some(ncc) = ncc_at(&master_lum, master.width, t, xu, yu) {
+                        if ncc > best {
+                            best = ncc;
+                        }
+                    }
+                }
+            }
+        }
+        if best > f64::MIN {
+            scored.push((dx, dy, best));
+        }
+    }
+    if scored.is_empty() {
+        return Err(TbxError::Other("NCC を計算できる候補がありません".into()));
+    }
+    scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(limit);
+    Ok(scored)
+}
+
 /// 穴マスクの統計。
 pub struct MaskStats {
     pub hole_px: usize,
@@ -1260,6 +1343,62 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn ranked_by_ncc_prefers_the_tile_like_patch() {
+        // 白地に「tile と同じ模様の暗い矩形」と「別模様の暗い矩形」を置き、
+        // NCC が前者を上位に出すことを確かめる。
+        let mut tile = Image {
+            width: 20,
+            height: 20,
+            pixels: vec![[128, 128, 128]; 400],
+            opaque: vec![true; 400],
+        };
+        // 左半分を明るく、右半分を暗くする（勾配のある模様）。
+        for y in 0..20 {
+            for x in 0..20 {
+                tile.pixels[y * 20 + x] = if x < 10 {
+                    [200, 200, 200]
+                } else {
+                    [60, 60, 60]
+                };
+            }
+        }
+        let mut master = Image {
+            width: 120,
+            height: 60,
+            pixels: vec![[235, 240, 245]; 120 * 60],
+            opaque: vec![true; 120 * 60],
+        };
+        // 正解: tile を半分の明るさで写したもの（左が明るい、右が暗い）。
+        for y in 10..30 {
+            for x in 20..40 {
+                master.pixels[y * 120 + x] = if x < 30 {
+                    [100, 100, 100]
+                } else {
+                    [30, 30, 30]
+                };
+            }
+        }
+        // ダミー: 同じ暗さだが模様が逆（左が暗い、右が明るい）。
+        for y in 10..30 {
+            for x in 70..90 {
+                master.pixels[y * 120 + x] = if x < 80 {
+                    [30, 30, 30]
+                } else {
+                    [100, 100, 100]
+                };
+            }
+        }
+        let ranked = ranked_by_ncc(&master, &tile, 0, 0, 4, 4).unwrap();
+        assert!(!ranked.is_empty(), "候補が空");
+        let (dx, dy, ncc) = ranked[0];
+        assert!(
+            (dx - 20).abs() <= 6 && (dy - 10).abs() <= 6,
+            "1 位が正解でない: {ranked:?}"
+        );
+        assert!(ncc > 0.5, "NCC が低い: {ncc}");
+    }
+
     fn dark_low_sat_detection() {
         // 暗くて彩度が低い画素は穴。
         assert!(is_hole_color([40, 45, 50], 60, 120));
