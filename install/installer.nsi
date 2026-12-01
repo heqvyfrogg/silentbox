@@ -1,4 +1,4 @@
-﻿; tbx（silentbox）Windows インストーラ
+﻿tbx（silentbox）Windows インストーラ
 ;
 ; 設計方針:
 ;   - 管理者権限を要求しない（ユーザー単位で完結する）。
@@ -63,7 +63,7 @@ VIAddVersionKey "ProductName" "${APP_DISPLAY}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "TeraBox の非公式クライアント"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "MIT License (tbx) / WinFsp: Copyright (C) Bill Zissimopoulos (GPLv3)"
+VIAddVersionKey "LegalCopyright" "AGPL-3.0-only (tbx) / WinFsp: Copyright (C) Bill Zissimopoulos (GPLv3)"
 
 !define MUI_ABORTWARNING
 

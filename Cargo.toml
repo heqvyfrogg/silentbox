@@ -12,7 +12,7 @@ members = [
 version = "0.3.2"
 edition = "2021"
 rust-version = "1.90"
-license = "MIT"
+license = "AGPL-3.0-only"
 authors = ["tbx contributors"]
 description = "Unofficial native TeraBox client (CLI, TUI, Windows mount)"
 
