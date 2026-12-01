@@ -116,7 +116,7 @@ jobs:
             fi
             cp "$launcher" "dist/$out/"
           fi
-          cp README.md CHANGELOG.md "dist/$out/"
+          cp README.md CHANGELOG.md LICENSE "dist/$out/"
           mkdir -p "dist/$out/docs"
           cp docs/*.md "dist/$out/docs/"
           # YAML のブロックスカラー内ではヒアドキュメントの終端を column 0 に

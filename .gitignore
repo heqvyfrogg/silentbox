@@ -4,6 +4,14 @@
 /_analyze/
 /_run/
 /_probe_winfsp/
+
+# 解析の作業物（成果物はローカルに残し、公開ツリーには入れない）
+/analysis/
+/tools/
+/docs/protocol.md
+/docs/limitations.md
+/AGENTS.md
+/.agents/
 /tools/jdk21/
 /tools/jdk21.zip
 /tools/jadx-headless-mcp-*.jar

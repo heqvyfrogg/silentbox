@@ -409,8 +409,6 @@ Windows マウント（WinFsp）の実アカウント検証で見つかった不
 ### 追加
 
 - `errno 4000023` / `450016`（`need verify`）を日本語で表示する。
-- `docs/protocol.md` にアップロードの実経路と上書き・削除・改名の実測を追記。
-- `docs/limitations.md` にマウント検証の結果と未解決事項を追記。
 - 試験 76 件（うち実ネットワーク 3 件は `ignored`）。
 
 ### 追加（2026-11-07 追記）
@@ -432,8 +430,7 @@ Windows マウント（WinFsp）の実アカウント検証で見つかった不
 
 ## 0.1.0 — 2026-11-06
 
-初回実装。TeraBox 4.28.2（versionCode 707 / APKM SHA-256
-`D81978F3…72EE5B`）を解析して作った非公式クライアント。
+初回実装。TeraBox の非公式クライアント。
 
 ### 追加
 
@@ -459,8 +456,6 @@ Windows マウント（WinFsp）の実アカウント検証で見つかった不
 - `terabox-mount`
   - WebDAV（`127.0.0.1` 限定、PROPFIND/GET/HEAD/PUT/DELETE/MKCOL/MOVE、Range 対応）
   - WinFsp（`winfsp` 0.13、`--features winfsp-backend` + MSVC ターゲット）
-- プロジェクト固有スキル `.agents/skills/terabox-native/`
-- 解析記録 `docs/protocol.md` と制約 `docs/limitations.md`
 
 ### 実測で確定した事項
 
@@ -469,7 +464,7 @@ Windows マウント（WinFsp）の実アカウント検証で見つかった不
 - `/main` の jsToken は 192 桁の hex
 - 未ログインの `/api/list` は `errno -6`、不正共有リンクは `errno 105`
 
-### 未対応（`docs/limitations.md` に詳細）
+### 未対応
 
 - 署名必須 API（`/api/streaming` 系）
 - QR ログイン（エンドポイント未特定）
