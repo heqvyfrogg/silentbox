@@ -1,21 +1,11 @@
-//! 実行ファイルの探索。
-//!
-//! `which` クレートは Windows で `winsafe` を引き、GNU ツールチェーンでは
-//! リンクできないライブラリ（`ktmw32`）を要求する。ここでは PATH と既知の
-//! インストール先だけを見る最小実装に置き換える。
-//!
-//! Windows は拡張子（`exe` / `bat` / `cmd`）を補う。Unix は拡張子を補わず、
-//! 実行ビットが立っていることを条件にする（`is_file()` だけでは、
-//! 実行権限の無いファイルを「使える」と誤認する）。
+//! PATH と既知のインストール先から実行ファイルを探す。
 
 use std::path::{Path, PathBuf};
 
-/// PATH から実行ファイルを探す。
 pub fn which(name: &str) -> Option<PathBuf> {
     if let Some(path) = look_on_path(name) {
         return Some(path);
     }
-    // 明示パスが渡された場合はそのまま確認。
     let direct = Path::new(name);
     if is_executable(direct) {
         return Some(direct.to_path_buf());
@@ -125,7 +115,6 @@ mod tests {
 
     #[test]
     fn executable_file_is_found_by_direct_path() {
-        // 実行中の自分自身（テストバイナリ）は必ず実行可能。
         let exe = std::env::current_exe().unwrap();
         assert!(which(&exe.display().to_string()).is_some());
     }

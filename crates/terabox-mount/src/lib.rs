@@ -1,22 +1,5 @@
-//! TeraBox のマウント実装。
-//!
-//! 3 つのバックエンドを持つ:
-//! - **WinFsp**（Windows）: エクスプローラの仮想ドライブ。要 WinFsp ランタイム。
-//!   ビルドは `--features winfsp-backend` + MSVC ターゲットが必須（実測）。
-//! - **FUSE**（Linux / macOS）: 純 Rust の `fuser` で実装。libfuse 不要。
-//!   ビルドは `--features fuse-backend`。実行時に `/dev/fuse` が要る。
-//! - **WebDAV**: 全 OS 共通。Windows は `net use` でドライブレターを割り当て、
-//!   Unix は接続コマンドを実行せず案内だけ出す（`davfs2` は root が要るため）。
-//!
-//! どれも共通の `RemoteFs` を経由するため、上位の CLI からは同じ操作で扱える。
-//!
-//! ## 実測した制約
-//! - `windows-gnu` ターゲットでは `winfsp-sys` のビルドが失敗する
-//!   （`unsupported triple x86_64-pc-windows-gnu`）。MSVC ターゲットが必要。
-//! - WinFsp は遅延リンク必須。`build.rs` で
-//!   `winfsp::build::winfsp_link_delayload()` を呼ぶ。
-//! - 実行時に `winfsp-x64.dll` が見つからないと 1285 で終了する。
-//!   WinFsp の `bin` を PATH に足すか、実行ファイルと同じ場所に DLL を置く。
+//! TeraBox のマウント実装。WinFsp / FUSE / WebDAV の 3 バックエンドを持つ。
+//! いずれも共通の `RemoteFs` を経由する。
 
 pub mod remote;
 pub mod runtime;
@@ -35,14 +18,7 @@ use std::sync::Arc;
 
 use terabox_core::Session;
 
-/// WinFsp ランタイムを読み込めるか。
-///
-/// `winfsp_init` は「exe の隣の `winfsp-x64.dll`」→「レジストリ
-/// `HKLM\SOFTWARE\WOW6432Node\WinFsp`（または `HKLM\SOFTWARE\WinFsp`）の
-/// `InstallDir\bin\winfsp-x64.dll`」の順に探し、どちらも失敗すると初期化
-/// できない。以前は `%ProgramFiles(x86)%` の固定パスだけを見ていたため、
-/// DLL があっても `InstallDir` が未登録の環境で「利用可能」と誤報告し、
-/// 実際のマウントは失敗した（実測）。
+/// WinFsp ランタイムの DLL が見つかるか。
 pub fn winfsp_available() -> bool {
     #[cfg(windows)]
     {
@@ -54,22 +30,21 @@ pub fn winfsp_available() -> bool {
     }
 }
 
-/// `winfsp_init` が実際に試す DLL の位置を列挙する。
+/// `winfsp_init` が試す DLL 候補を列挙する。
 #[cfg(windows)]
 pub fn winfsp_dll_candidates() -> Vec<std::path::PathBuf> {
     use std::path::PathBuf;
 
     let mut candidates: Vec<PathBuf> = Vec::new();
 
-    // 1) exe の隣（`load_local_winfsp` が最初に試す場所）。
+    // 1) exe の隣。
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("winfsp-x64.dll"));
         }
     }
 
-    // 2) レジストリの InstallDir（`get_system_winfsp` が読む場所）。
-    //    32-bit インストーラは WOW6432Node 側、ARM64 は直下に書く。
+    // 2) レジストリの InstallDir（32-bit は WOW6432Node、ARM64 は直下）。
     for subkey in [
         r"SOFTWARE\WOW6432Node\WinFsp",
         r"SOFTWARE\WinFsp",
@@ -79,7 +54,7 @@ pub fn winfsp_dll_candidates() -> Vec<std::path::PathBuf> {
         }
     }
 
-    // 3) 既定のインストール先（InstallDir が未登録でも実体がある場合の保険）。
+    // 3) 既定のインストール先。
     for var in ["ProgramFiles(x86)", "ProgramFiles"] {
         if let Ok(pf) = std::env::var(var) {
             candidates.push(PathBuf::from(pf).join(r"WinFsp\bin\winfsp-x64.dll"));
@@ -89,14 +64,9 @@ pub fn winfsp_dll_candidates() -> Vec<std::path::PathBuf> {
     candidates
 }
 
-/// 解決済みの DLL を絶対パスで読み込む。
-///
-/// `winfsp_init` は内部で `LoadLibraryW("winfsp-x64.dll")` を呼ぶ。これは
-/// 名前だけの読み込みなので、PATH やアプリのディレクトリに無いと失敗する。
-/// 先に絶対パスで読み込んでおくと、その後の名前読み込みは読み込み済みの
-/// モジュールを返すため、遅延ロードが解決できる。
-///
-/// 戻り値は「読み込めた DLL のパス」。プロセス終了までハンドルを保持する。
+/// 解決済みの DLL を絶対パスで先に読み込む。
+/// `winfsp_init` の名前だけの `LoadLibraryW` は PATH に依存するため。
+/// 戻り値は読み込めた DLL のパス。
 #[cfg(all(windows, feature = "winfsp-backend"))]
 pub fn preload_winfsp_dll() -> Option<std::path::PathBuf> {
     use std::sync::OnceLock;
@@ -108,8 +78,7 @@ pub fn preload_winfsp_dll() -> Option<std::path::PathBuf> {
                 if !candidate.exists() {
                     continue;
                 }
-                // ライブラリはプロセス終了まで保持する（`Library` を落とすと
-                // 読み込みが解除され、遅延ロードがまた失敗する）。
+                // プロセス終了まで保持する（落とすと遅延ロードが失敗する）。
                 match unsafe { libloading::Library::new(&candidate) } {
                     Ok(lib) => {
                         std::mem::forget(lib);
@@ -134,7 +103,6 @@ fn read_install_dir(subkey: &str) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    // 出力例: "    InstallDir    REG_SZ    C:\Program Files (x86)\WinFsp"
     text.lines()
         .find(|l| l.contains("InstallDir"))
         .and_then(|l| l.split("REG_SZ").nth(1))
@@ -146,8 +114,7 @@ fn read_install_dir(subkey: &str) -> Option<String> {
 pub fn fuse_available() -> bool {
     #[cfg(all(unix, feature = "fuse-backend"))]
     {
-        // `/dev/fuse` の存在だけでは不十分だが、無ければ確実に失敗する。
-        // 権限は実際のマウント時に判定される（推測で「使える」と言わない）。
+        // 権限は実マウント時に判定される（ここでは存在だけ見る）。
         std::path::Path::new("/dev/fuse").exists()
     }
     #[cfg(not(all(unix, feature = "fuse-backend")))]
@@ -227,8 +194,7 @@ pub async fn mount_fuse_tuned(
             session,
             tuning.part_size,
         ));
-        // 容量は `TeraBoxFs` だけが持つ。`RemoteFs` を広げずに済むよう、
-        // 参照を持たせたクロージャで渡す。
+        // 容量は `TeraBoxFs` だけが持つため、参照をクロージャで渡す。
         let usage_source = Arc::clone(&fs);
         let usage: Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync> = Arc::new(move || {
             let remote_api = Arc::clone(&usage_source);
@@ -288,9 +254,7 @@ pub fn encrypt_fs(
 
 /// 暗号化して WinFsp でマウントする。
 ///
-/// WinFsp のホストは `RemoteFs` のトレイトオブジェクトを受けるので、
-/// `CryptFs` を挟んだままドライブとして見せられる。容量だけは `RemoteFs` の
-/// 契約に無いため、平文側の `TeraBoxFs` から取って渡す。
+/// 容量は `RemoteFs` の契約外なので、平文側の `TeraBoxFs` から取る。
 #[cfg(feature = "crypt")]
 pub async fn mount_winfsp_encrypted(
     session: Session,

@@ -1,14 +1,6 @@
-//! 転送台帳（SQLite）。
+//! 転送台帳（SQLite）。1 転送 = 1 行、分割 = 複数行で、書き込みのたびに逐次更新する。
 //!
-//! 中断・プロセス終了・電源断のあとでも、どこまで書けたかを失わないための台帳。
-//! 接続ごとの書き込み済み範囲を持ち、再開時は未完了の範囲だけを取り直す。
-//!
-//! 設計上の要点:
-//! - 1 転送 = 1 行（`transfer`）。分割 = 複数行（`part`）。
-//! - `part` の進捗は書き込みのたびに逐次更新する（まとめ書きしない）。
-//!   クラッシュ時に最大でも 1 チャンク分だけ巻き戻れば十分。
-//! - 台帳の値と実ファイル長が食い違う場合は、**実ファイル長を正**として
-//!   `state` を `Partial` に戻す（安全側）。
+//! 台帳の値と実ファイル長が食い違う場合は、実ファイル長を正として `Partial` に戻す（安全側）。
 
 use std::path::Path;
 
@@ -16,7 +8,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::TbxError;
 
-/// 転送の種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Download,
@@ -40,16 +31,13 @@ impl Kind {
     }
 }
 
-/// 転送の状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    /// 開始前。
     Pending,
     /// 進行中（中断を含む）。
     Partial,
-    /// 完了。
     Done,
-    /// 失敗（再試行可能）。
+    /// 再試行可能。
     Failed,
 }
 
@@ -89,7 +77,6 @@ pub struct TransferRow {
     pub bytes_done: u64,
 }
 
-/// 分割 1 件の台帳行。
 #[derive(Debug, Clone)]
 pub struct PartRow {
     pub transfer_id: i64,
@@ -97,18 +84,17 @@ pub struct PartRow {
     /// 転送先ファイル内の開始オフセット。
     pub offset: u64,
     pub length: u64,
-    /// この分割で書き込み済みのバイト数（先頭からの連続量）。
+    /// 書き込み済みのバイト数（先頭からの連続量）。
     pub written: u64,
     pub state: State,
 }
 
-/// 台帳。
 pub struct Ledger {
     conn: Connection,
 }
 
 impl Ledger {
-    /// 指定パスで開く（無ければ作る）。
+    /// 無ければ作る。
     pub fn open(path: &Path) -> Result<Self, TbxError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -123,7 +109,7 @@ impl Ledger {
     }
 
     fn init(conn: Connection) -> Result<Self, TbxError> {
-        // WAL は同時 1 プロセス前提でも落ちにくい。失敗しても致命的ではない。
+        // WAL は落ちにくいので使う。失敗しても致命的ではない。
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         let _ = conn.pragma_update(None, "synchronous", "NORMAL");
         conn.execute_batch(
@@ -158,7 +144,7 @@ impl Ledger {
         Ok(Self { conn })
     }
 
-    /// 転送を登録または取得する。既存があれば `conn` と `size` を更新して返す。
+    /// 既存があれば `conn` と `size` を更新して返す。
     pub fn upsert_transfer(
         &mut self,
         kind: Kind,
@@ -195,10 +181,9 @@ impl Ledger {
         Ok(id)
     }
 
-    /// 分割の割り当てを保存する。既存の分割は進捗を保持したまま範囲だけ更新する。
+    /// 既存の分割は進捗を保持したまま範囲だけ更新する。
     ///
-    /// 分割数が変わった場合（`--conn` の変更）は、書き込み済みバイト数を
-    /// 新しい範囲割り当てへ引き継げないため、既存分割を破棄して作り直す。
+    /// 分割数が変わったら（`--conn` の変更）、進捗を新しい範囲へ引き継げないので作り直す。
     pub fn set_parts(
         &mut self,
         transfer_id: i64,
@@ -240,7 +225,6 @@ impl Ledger {
         self.parts(transfer_id)
     }
 
-    /// 分割の一覧。
     pub fn parts(&self, transfer_id: i64) -> Result<Vec<PartRow>, TbxError> {
         let mut stmt = self.conn.prepare(
             "SELECT transfer_id, idx, offset, length, written, state FROM part WHERE transfer_id = ?1 ORDER BY idx",
@@ -270,7 +254,7 @@ impl Ledger {
             .collect())
     }
 
-    /// 分割の進捗を更新する。`written` は先頭からの連続書き込み量。
+    /// `written` は先頭からの連続書き込み量。
     pub fn update_part(
         &mut self,
         transfer_id: i64,
@@ -285,7 +269,7 @@ impl Ledger {
         Ok(())
     }
 
-    /// 分割の状態だけを更新する（進捗は保持）。
+    /// 進捗は保持する。
     pub fn set_part_state(
         &mut self,
         transfer_id: i64,
@@ -299,7 +283,7 @@ impl Ledger {
         Ok(())
     }
 
-    /// 転送全体の状態を更新する。`bytes_done` は分割の合計から再計算する。
+    /// `bytes_done` は呼び出し側が決めた値をそのまま書く。
     pub fn set_transfer_state(
         &mut self,
         transfer_id: i64,
@@ -314,7 +298,6 @@ impl Ledger {
         Ok(())
     }
 
-    /// 転送 1 件を取得する。
     pub fn transfer(&self, transfer_id: i64) -> Result<Option<TransferRow>, TbxError> {
         let row = self
             .conn
@@ -353,12 +336,7 @@ impl Ledger {
         }))
     }
 
-    /// 未完了の転送一覧。
-    ///
-    /// `bytes_done` は台帳の確定値（完了時にしか更新されない）と分割の書き込み量の
-    /// 大きい方を返す。中断した転送は分割側にしか進捗が残らないため、
-    /// 確定値だけを見ると「0 B」と表示される（実測: 1 MiB 書き込み済みの
-    /// ダウンロードが `tbx transfers` で 0 B だった）。
+    /// `bytes_done` は確定値と分割の書き込み量の大きい方を返す。中断した転送は分割側にしか進捗が残らない。
     pub fn unfinished(&self) -> Result<Vec<TransferRow>, TbxError> {
         let mut stmt = self.conn.prepare(
             "SELECT t.id, t.kind, t.fs_id, t.remote_path, t.local_path, t.size, t.etag, t.conn, t.state,
@@ -403,10 +381,7 @@ impl Ledger {
         Ok(out)
     }
 
-    /// 転送の記録を削除する。消した行数を返す（0 なら該当なし）。
-    ///
-    /// 呼び出し側が「1 件消した」と表示する前に、実際に存在したかを
-    /// 確かめられるようにする（実測: 存在しない ID でも成功と表示していた）。
+    /// 消した行数を返す（0 なら該当なし）。呼び出し側が「1 件消した」と言う前に実在を確かめられる。
     pub fn forget(&mut self, transfer_id: i64) -> Result<usize, TbxError> {
         let rows = self
             .conn
@@ -415,18 +390,15 @@ impl Ledger {
     }
 }
 
-/// ファイルサイズと接続数から分割範囲を決める。
+/// 返るのは `(offset, length)` の並びで、最後の分割だけ端数になる。
 ///
-/// 返るのは `(offset, length)` の並び。最後の分割だけ端数になる。
-/// `part_size` を超える分割は作らない（同時接続の帯域制限下で偏らないようにする）。
+/// `part_size` を超える分割は作らない。分割数は接続数で頭打ちにする。
 pub fn plan_parts(size: u64, conn: u8, part_size: u64) -> Vec<(u64, u64)> {
     if size == 0 {
-        // 0 バイトでも 1 分割として扱い、空ファイルであることを台帳に残す。
         return vec![(0, 0)];
     }
     let conn = conn.max(1) as u64;
     let part_size = part_size.max(1);
-    // まず part_size で刻む。
     let mut ranges = Vec::new();
     let mut offset = 0u64;
     while offset < size {
@@ -434,8 +406,7 @@ pub fn plan_parts(size: u64, conn: u8, part_size: u64) -> Vec<(u64, u64)> {
         ranges.push((offset, len));
         offset += len;
     }
-    // 分割数が接続数を超える場合は、後ろの分割を先頭側へ寄せて
-    // 「1 接続が連続した範囲を担当する」形にまとめる。
+    // 分割数が接続数を超えるなら、1 接続が連続した範囲を担当する形へまとめ直す。
     if ranges.len() as u64 > conn {
         let per = size.div_ceil(conn);
         ranges = Vec::new();
@@ -472,7 +443,6 @@ mod tests {
 
     #[test]
     fn plan_never_exceeds_connection_count() {
-        // 分割数は「分割サイズで刻んだ数」を接続数で頭打ちにした値になる。
         for size in [1u64, 1024, 10 * 1024 * 1024, 100 * 1024 * 1024, 700 * 1024 * 1024] {
             for conn in [1u8, 2, 4, 8] {
                 let ranges = plan_parts(size, conn, 16 * 1024 * 1024);
@@ -488,7 +458,6 @@ mod tests {
 
     #[test]
     fn plan_small_file_uses_one_connection() {
-        // 分割サイズ未満のファイルは 1 本で取り切る（無駄なハンドシェイクを避ける）。
         let ranges = plan_parts(10 * 1024 * 1024, 4, 16 * 1024 * 1024);
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0], (0, 10 * 1024 * 1024));
@@ -538,7 +507,6 @@ mod tests {
 
     #[test]
     fn unfinished_reports_part_progress_when_transfer_total_is_stale() {
-        // 中断した転送は分割にしか進捗が残らない。確定値だけを見ると 0 B になる。
         let mut ledger = Ledger::open_in_memory().unwrap();
         let id = ledger
             .upsert_transfer(Kind::Download, "1", "/a.bin", "C:/tmp/a.bin", 1000, 1)
@@ -553,7 +521,6 @@ mod tests {
 
     #[test]
     fn forget_reports_whether_the_row_existed() {
-        // 存在しない ID でも成功と表示していたため、消した行数を返すようにした。
         let mut ledger = Ledger::open_in_memory().unwrap();
         let id = ledger
             .upsert_transfer(Kind::Download, "1", "/a.bin", "C:/tmp/a.bin", 100, 2)
@@ -574,7 +541,6 @@ mod tests {
 
         let second = ledger.set_parts(id, 800, 4, 200).unwrap();
         assert_eq!(second.len(), 4);
-        // 範囲が変わったので進捗はリセットされる（不整合なレジュームを避ける）。
         assert!(second.iter().all(|p| p.written == 0));
     }
 

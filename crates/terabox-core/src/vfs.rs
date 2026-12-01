@@ -1,23 +1,18 @@
-//! リモートファイルシステムの抽象。
+//! リモートファイルシステムの抽象。WinFsp と WebDAV はこのトレイト越しに同じ API を叩く。
 //!
-//! WinFsp（Windows のネイティブドライブ）と WebDAV（インストーラ不要の
-//! フォールバック）は、どちらもこのトレイト越しに同じ API を叩く。
-//! 具象バックエンドを追加しても上位の CLI / TUI は変えなくて済む。
-//!
-//! パス規約: すべて `/` 始まり・`/` 区切り。ルートは `/`。
+//! パス規約: `/` 始まり・`/` 区切り。ルートは `/`。
 
 use async_trait::async_trait;
 
 use crate::error::TbxError;
 use crate::models::FsEntry;
 
-/// リモート FS のメタ情報。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMeta {
     pub path: String,
     pub size: u64,
     pub is_dir: bool,
-    /// 更新時刻（epoch 秒、不明なら 0）。
+    /// epoch 秒。不明なら 0。
     pub mtime: i64,
     pub fs_id: String,
 }
@@ -37,38 +32,27 @@ impl RemoteMeta {
 /// リモート FS 操作。
 #[async_trait]
 pub trait RemoteFs: Send + Sync {
-    /// ディレクトリ直下を列挙する。
     async fn read_dir(&self, path: &str) -> Result<Vec<FsEntry>, TbxError>;
 
-    /// 1 件のメタ情報を返す。存在しなければ `Ok(None)`。
+    /// 存在しなければ `Ok(None)`。
     async fn metadata(&self, path: &str) -> Result<Option<RemoteMeta>, TbxError>;
 
-    /// ファイル全体を読む。
-    ///
-    /// 巨大ファイルを丸ごとメモリに載せたくない呼び出し元のために、
-    /// 範囲読み出し `read_range` も併せて提供する。
     async fn read(&self, path: &str) -> Result<Vec<u8>, TbxError>;
 
-    /// 範囲読み出し（`offset` から `length` バイト）。
+    /// `offset` から `length` バイト。
     async fn read_range(&self, path: &str, offset: u64, length: u64) -> Result<Vec<u8>, TbxError>;
 
-    /// 書き込み（新規作成または上書き）。
     async fn write(&self, path: &str, data: &[u8]) -> Result<(), TbxError>;
 
-    /// 削除。既定ではゴミ箱へ移動する実装を推奨。
+    /// 既定ではゴミ箱へ移動する実装を推奨。
     async fn delete(&self, path: &str) -> Result<(), TbxError>;
 
-    /// 名前変更。
     async fn rename(&self, from: &str, to: &str) -> Result<(), TbxError>;
 
-    /// ディレクトリ作成。
     async fn create_dir(&self, path: &str) -> Result<(), TbxError>;
 }
 
-/// `Arc<T>` をそのまま `RemoteFs` として扱えるようにする。
-///
-/// WebDAV / WinFsp の両バックエンドは `Arc<dyn RemoteFs>` を共有するため、
-/// 参照カウント越しの委譲を用意しておく。
+/// 両バックエンドが `Arc<dyn RemoteFs>` を共有するので、参照カウント越しの委譲を用意する。
 #[async_trait]
 impl<T: RemoteFs + ?Sized> RemoteFs for std::sync::Arc<T> {
     async fn read_dir(&self, path: &str) -> Result<Vec<FsEntry>, TbxError> {
@@ -104,7 +88,7 @@ impl<T: RemoteFs + ?Sized> RemoteFs for std::sync::Arc<T> {
     }
 }
 
-/// パスの正規化。`//` の連続を 1 本にし、末尾の `/` を落とす（ルートは `/` のまま）。
+/// `//` の連続を 1 本にし、末尾の `/` を落とす（ルートは `/` のまま）。
 pub fn normalize_path(input: &str) -> String {
     let replaced = input.replace('\\', "/");
     let mut out = String::with_capacity(replaced.len() + 1);
@@ -133,7 +117,7 @@ pub fn normalize_path(input: &str) -> String {
     out
 }
 
-/// 親パスを返す。ルートの親はルート。
+/// ルートの親はルート。
 pub fn parent_path(path: &str) -> String {
     let p = normalize_path(path);
     if p == "/" {
@@ -146,10 +130,7 @@ pub fn parent_path(path: &str) -> String {
     }
 }
 
-/// `root` 配下の `path` を、`root` からの相対パス成分に分解する。
-///
-/// フォルダ一括取得で、リモートの階層をローカルへ再現するために使う。
-/// `root` が `path` の祖先でなければ `None`（別の枝を誤って展開しない）。
+/// フォルダ一括取得で階層をローカルへ再現するために使う。`root` が祖先でなければ `None`。
 pub fn relative_under(root: &str, path: &str) -> Option<Vec<String>> {
     let root = normalize_path(root);
     let path = normalize_path(path);
@@ -168,7 +149,7 @@ pub fn relative_under(root: &str, path: &str) -> Option<Vec<String>> {
     Some(rest.split('/').map(|s| s.to_string()).collect())
 }
 
-/// 末尾の名前を返す。ルートは空文字。
+/// ルートは空文字。
 pub fn base_name(path: &str) -> String {
     let p = normalize_path(path);
     if p == "/" {
@@ -184,20 +165,15 @@ pub fn base_name(path: &str) -> String {
 mod tests {
     use super::*;
 
-
     #[test]
     fn mv_target_decomposes_into_directory_and_name() {
-        // `tbx mv` は「末尾 `/` はそのフォルダの中へ」「それ以外は名前の変更」で
-        // 分ける。ここでは分解に使う道具（parent_path と末尾要素）を固定する。
         let to = normalize_path("/a/b/new");
         assert_eq!(parent_path(&to), "/a/b");
         assert_eq!(to.rsplit('/').next(), Some("new"));
 
-        // 末尾 `/` は正規化で落ちる（移動先フォルダとして扱う）。
         assert_eq!(normalize_path("/a/b/"), "/a/b");
         assert_eq!(normalize_path("/a/b/x").rsplit('/').next(), Some("x"));
 
-        // ルート直下への改名は親がルート。
         let root_child = normalize_path("/x");
         assert_eq!(parent_path(&root_child), "/");
     }

@@ -1,39 +1,21 @@
 //! `tbx` を切り離して起動する Windows 用ランチャー。
-//!
-//! ## なぜ要るか
-//!
-//! `tbx` はコンソールアプリ（PE サブシステム = Console）である。Windows の
-//! `Run` キーから直接起動すると、OS が `conhost.exe` を起こしてコンソール
-//! ウィンドウを表示する。そのウィンドウを閉じると `tbx` のプロセスも終わり、
-//! マウントが外れる（実測: 再起動後の自動マウントで発生）。
-//!
-//! このランチャーは GUI サブシステム（PE サブシステム = Windows）なので
-//! コンソールを持たない。`tbx` をデタッチして起動し、自分はすぐ終了する。
-//! 結果として、画面に何も出さずにバックグラウンドでマウントが動き続ける。
-//!
-//! ## 失敗したとき
-//!
-//! GUI サブシステムなので標準エラーがどこにも出ない。起動に失敗した場合は
-//! `launcher.log` へ理由を書く（場所は `TBX_LAUNCHER_LOG` で上書きできる）。
+//! `tbx` はコンソールアプリなので、直接起動すると閉じたときにマウントも外れる。
 
-// コンソールを割り当てさせない。これが無いと、このプロセス自身にも
-// コンソールウィンドウが付き、元の不具合と同じ形になる。
+// ここでコンソールを割り当てると、このランチャー自身が元の不具合と同じ形になる。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// 起動対象の実行ファイル名。
 const TBX_NAME: &str = "tbx.exe";
 
-/// 起動対象の実行ファイル名（Unix）。
+/// Unix 用。Windows では未使用だが、テストと Unix ビルドが参照する。
 #[cfg_attr(windows, allow(dead_code))]
 const TBX_NAME_UNIX: &str = "tbx";
 
-/// 失敗を記録するファイル名。
 const LOG_NAME: &str = "launcher.log";
 
-/// 起動直後の失敗を拾うために見る時間。
+/// 常駐が始まった後の失敗ではなく、起動直後に落ちたことだけを拾う時間。
 const EARLY_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn main() {
@@ -62,9 +44,7 @@ fn main() {
     };
 
     let mut cmd = Command::new(&target);
-    // 引数はそのまま渡す（`mount T: --crypt` など）。
     cmd.args(std::env::args_os().skip(1));
-    // コンソールが無いプロセスなので、継承する標準入出力も無い。
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -72,9 +52,7 @@ fn main() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS: 新しいコンソールを作らせない。
-        // CREATE_NEW_PROCESS_GROUP: Ctrl+C の配送対象にしない（端末から
-        // 切り離した常駐として扱う）。
+        // DETACHED_PROCESS: 新しいコンソールを作らせない。CREATE_NEW_PROCESS_GROUP: 端末から切り離す。
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
@@ -82,10 +60,7 @@ fn main() {
 
     match cmd.spawn() {
         Ok(mut child) => {
-            // すぐ終わる失敗（未ログイン・資格情報なしなど）は記録に残す。
-            // 数秒だけ見るのは、常駐が始まった後の失敗を拾うためではなく、
-            // 「起動直後に落ちた」ことを黙って消さないため。待つのは最初の
-            // 数秒だけで、マウントの寿命は握らない。
+            // 起動直後の失敗（未ログインなど）を黙って消さず記録する。
             let deadline = std::time::Instant::now() + EARLY_CHECK;
             loop {
                 match child.try_wait() {
@@ -111,8 +86,7 @@ fn main() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            // 常駐している。子の終了を待たずに抜ける（待つとマウントの寿命を
-            // 握ってしまい、元の不具合と同じ形になる）。
+            // 常駐した子は待たない（待つとマウントの寿命を握ってしまう）。
             std::process::exit(0);
         }
         Err(e) => {
@@ -122,7 +96,7 @@ fn main() {
     }
 }
 
-/// 同じディレクトリの `tbx` を探す。無ければ `PATH` から探す。
+/// 同梱の `tbx` を優先する（配布物は同じフォルダに置く前提）。
 fn locate_tbx(dir: &Path) -> Option<PathBuf> {
     let sibling = dir.join(expected_name());
     if sibling.is_file() {
@@ -131,7 +105,6 @@ fn locate_tbx(dir: &Path) -> Option<PathBuf> {
     which_in_path(expected_name())
 }
 
-/// この環境での `tbx` の実行ファイル名。
 fn expected_name() -> &'static str {
     if cfg!(windows) {
         TBX_NAME
@@ -140,10 +113,7 @@ fn expected_name() -> &'static str {
     }
 }
 
-/// `PATH` から実行ファイルを探す。
-///
-/// `which` クレートは依存に無いため、`PATH` を自前で走査する。Windows は
-/// `PATHEXT` を考慮するが、ここでは `.exe` 固定で足りる（探すのは自分自身）。
+/// `PATHEXT` は見ない（探すのは自分自身の `.exe` だけ）。
 fn which_in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
@@ -155,10 +125,7 @@ fn which_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// 失敗の理由を残す。
-///
-/// コンソールが無いので、書ける場所へ書く。書けなければ何もしない
-/// （ここで失敗して別の失敗を隠さない）。
+/// 書けなくても握り潰す（ここで失敗して別の失敗を隠さない）。
 fn log(message: &str) {
     let path = log_path();
     if let Some(parent) = path.parent() {
@@ -172,8 +139,8 @@ fn log(message: &str) {
         .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
 }
 
-/// ログの出力先。
 fn log_path() -> PathBuf {
+    // 書き込み権限の無い場所（Program Files 等）でも書けるよう、ユーザー領域の下へ置く。
     if let Some(explicit) = std::env::var_os("TBX_LAUNCHER_LOG") {
         return PathBuf::from(explicit);
     }
@@ -191,7 +158,7 @@ fn log_path() -> PathBuf {
     }
 }
 
-/// ログ行の先頭に置く時刻（秒）。日付整形の依存を増やさないための最小形。
+/// 依存を増やさないため、ログ行頭の時刻は秒だけで足りる。
 fn timestamp() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -215,7 +182,6 @@ mod tests {
 
     #[test]
     fn locates_the_sibling_before_path() {
-        // 同じフォルダに置いた実行ファイルを優先する（配布物の同梱状態）。
         let dir = std::env::temp_dir().join("tbx-launcher-test");
         let _ = std::fs::create_dir_all(&dir);
         let name = expected_name();
@@ -229,7 +195,6 @@ mod tests {
 
     #[test]
     fn log_path_is_under_a_known_directory() {
-        // 明示指定が無ければ、ユーザーのローカル領域の下に置く。
         let p = log_path();
         assert!(p.ends_with(LOG_NAME), "{}", p.display());
         assert!(p.is_absolute(), "{}", p.display());

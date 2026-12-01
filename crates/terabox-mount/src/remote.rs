@@ -1,8 +1,5 @@
-//! `RemoteFs` の TeraBox 実装。
-//!
-//! マウントの両バックエンド（WinFsp / WebDAV）はこれ 1 つを共有する。
-//! 一覧は親ディレクトリの `/api/list` を引き、パス→エントリの対応を短期
-//! キャッシュする（エクスプローラは同じディレクトリを繰り返し読むため）。
+//! `RemoteFs` の TeraBox 実装。WinFsp / WebDAV が共有する。
+//! 一覧は親ディレクトリの `/api/list` を引き、パス→エントリを短期キャッシュする。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -16,25 +13,16 @@ use terabox_core::session::Session;
 use terabox_core::transfer::Downloader;
 use terabox_core::vfs::{base_name, normalize_path, parent_path, RemoteFs, RemoteMeta};
 
-/// キャッシュの有効期間。短すぎると API を叩きすぎ、長すぎると更新が見えない。
+/// 一覧キャッシュの有効期間。
 const CACHE_TTL: Duration = Duration::from_secs(15);
 
 /// 容量情報のキャッシュ有効期間。
-///
-/// 残量は書き込みで変わるが、毎回 `/api/quota` を叩くと重い。30 秒で取り替える。
 const QUOTA_TTL: Duration = Duration::from_secs(30);
 
-/// dlink のキャッシュ有効期間。
-///
-/// dlink は `/rest/2.0/pcs/file` を 1 往復して得る署名付き URL。マウントの
-/// 読み出しは 1 チャンクごとに `read_range` を呼ぶので、毎回取り直すと
-/// HTTP の往復が倍になる。dlink は失効し得るため、403 が返ったら捨てて
-/// 1 回だけ取り直す。
+/// dlink のキャッシュ有効期間。失効して 403 が返ったら捨てて取り直す。
 const DLINK_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// `TBX_TRACE_IO=1` のとき、計測用の 1 行を stderr へ出す。
-///
-/// 速度改善を体感ではなく回数と時間で示すための仕掛け。通常は無効。
 fn trace_io(kind: &str, path: &str, offset: u64, bytes: u64, micros: u128, extra: &str) {
     if std::env::var_os("TBX_TRACE_IO").is_none() {
         return;
@@ -73,7 +61,7 @@ pub struct TeraBoxFs {
     quota: Mutex<Option<(VolumeUsage, Instant)>>,
     /// dlink のキャッシュ（平文パス -> 署名付き URL）。
     dlinks: Mutex<HashMap<String, DlinkEntry>>,
-    /// 読み出し用の HTTP クライアント。1 個を作って使い回す。
+    /// 読み出し用の HTTP クライアント（1 個を使い回す）。
     downloader: Downloader,
     /// 書き込みで使う分割サイズ。
     part_size: u64,
@@ -85,11 +73,7 @@ impl TeraBoxFs {
     }
 
     /// 分割サイズを指定して作る。
-    ///
-    /// `part_size` を大きくすると、大きいファイルのアップロードでパート数が
-    /// 減り、`precreate` とパート送信の往復が減る。
     pub fn with_part_size(api: ApiClient, session: Session, part_size: u64) -> Self {
-        // 読み出し用のクライアントは 1 個だけ作る（`read_range` ごとに作らない）。
         let downloader = Downloader::new(&session).expect("ダウンロード用クライアントを作れませんでした");
         Self {
             api,
@@ -248,9 +232,8 @@ impl RemoteFs for TeraBoxFs {
             return Err(TbxError::Other(format!("{path} はフォルダです")));
         }
 
-        // 終端を超える要求は空を返す。dlink サーバは範囲外の `Range` に
-        // HTTP 400 を返し、WinFsp 側が「I/O device error」になる（実測）。
-        // WinFsp は EOF 確認のために size ちょうどの offset で read を投げる。
+        // 終端を超える要求は空を返す。dlink サーバは範囲外に HTTP 400 を返し、
+        // WinFsp は EOF 確認のため size ちょうどの offset で read を投げる。
         if offset >= meta.size {
             return Ok(Vec::new());
         }
@@ -276,9 +259,7 @@ impl RemoteFs for TeraBoxFs {
                 Ok(data)
             }
             Err(e) => {
-                // dlink は失効し得る。403（errno -6）が返ったらキャッシュを捨てて
-                // 1 回だけ取り直す。それでも失敗したらそのまま返す（無限ループに
-                // しない）。
+                // dlink は失効し得る。403（errno -6）なら 1 回だけ取り直す。
                 if matches!(&e, TbxError::Api(err) if err.errno == -6) {
                     self.forget_dlink(&meta.path);
                     let dlink = self.dlink_for(&meta.path, meta.size).await?;
@@ -296,17 +277,13 @@ impl RemoteFs for TeraBoxFs {
     async fn write(&self, path: &str, data: &[u8]) -> Result<(), TbxError> {
         let normalized = normalize_path(path);
 
-        // 既存ファイルがあれば先に消す。`/api/create` は同名パスを上書きせず
-        // `name_20261106_234426.bin` のように別名で作る（実測）。削除してから
-        // 送ると同じパスに置ける（実測で確認済み）。
+        // `/api/create` は同名パスを上書きせず別名で作るため、先に消す。
         if self.find(&normalized).await?.is_some() {
             self.api.delete(&[normalized.clone()]).await?;
-            // 削除の反映を待つ。直後に create すると、まだ残っているものとして
-            // 別名が付くことがある。
+            // 削除の反映を待つ。直後に create すると別名が付くことがある。
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         }
 
-        // 一時ファイルへ書いてからアップロードする（部分アップロードを避ける）。
         let tmp = tempfile::NamedTempFile::new()?;
         std::fs::write(tmp.path(), data)?;
         let mut uploader = terabox_core::transfer::Uploader::new(self.api.clone());
@@ -330,8 +307,7 @@ impl RemoteFs for TeraBoxFs {
 
     async fn delete(&self, path: &str) -> Result<(), TbxError> {
         let result = self.api.delete(&[normalize_path(path)]).await.map(|_| ());
-        // 削除後は親の一覧キャッシュを捨てる。捨てないと、マウント直後の
-        // 列挙で消したはずの項目が最大 TTL 秒だけ残る（実測で発生）。
+        // 削除後は親の一覧キャッシュを捨てる（消した項目が TTL 秒残るのを防ぐ）。
         self.invalidate(&parent_path(path));
         self.invalidate_usage();
         result
@@ -344,11 +320,7 @@ impl RemoteFs for TeraBoxFs {
             return Ok(());
         }
 
-        // 名前変更と移動は API が用意している。以前は `filelist=["/a/old"]` +
-        // `newname=new` の形で送って `errno 2`（param err）になり、仕様を
-        // 特定できずに「読み出し→再アップロード→削除」で代替していた。
-        // Issue #2 の実測で `filelist` の要素をオブジェクトにする形が正しいと
-        // 分かったので、そちらへ切り替える（フォルダも動く）。
+        // 名前変更と移動は API が用意している（フォルダも動く）。
         let from_parent = parent_path(&from_n);
         let to_parent = parent_path(&to_n);
         let to_name = base_name(&to_n);
@@ -362,8 +334,7 @@ impl RemoteFs for TeraBoxFs {
                 .map(|_| ())
         };
 
-        // 成功しても失敗しても、一覧のキャッシュは捨てる。片方だけ古いまま
-        // 残すと、直後の列挙で消えた名前や現れた名前が食い違う。
+        // 成功しても失敗しても一覧キャッシュは捨てる（片方だけ古いまま残さない）。
         self.invalidate(&from_parent);
         self.invalidate(&to_parent);
         result.map_err(|e| TbxError::Other(e.to_string()))

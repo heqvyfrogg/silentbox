@@ -1,7 +1,5 @@
 //! `tbx` のコマンドライン定義と実行。
-//!
-//! 標準出力はデータ、標準エラーは進捗とメッセージ。`--json` を付けた場合は
-//! 標準出力に JSON だけを出す（パイプで使えるようにする）。
+//! 標準出力はデータ、標準エラーは進捗。`--json` なら標準出力は JSON だけ。
 
 mod accounts;
 mod autostart;
@@ -65,9 +63,7 @@ enum Command {
         /// `ndus` Cookie を指定ファイルから非対話で読み込む。
         #[arg(long, conflicts_with = "ndus_stdin")]
         ndus_file: Option<PathBuf>,
-        /// メールアドレス + パスワードで直接ログインする（`--password-stdin` と併用）。
-        ///
-        /// サーバが Captcha を要求した場合は、その旨のエラーで止まる（突破はしない）。
+        /// メールアドレス + パスワードでログインする（Captcha 要求時はエラーで止まる）。
         #[arg(long, conflicts_with_all = ["paste", "ndus_stdin", "ndus_file"])]
         email: Option<String>,
         /// `--email` のパスワードを標準入力から読む（履歴・引数に残さない）。
@@ -189,8 +185,7 @@ enum Command {
     Mv {
         /// 移動元のリモートパス。
         from: String,
-        /// 移動先。フォルダのパス（末尾 `/` か既存ディレクトリ）ならその中へ、
-        /// それ以外は新しい名前として扱う。
+        /// 移動先。末尾 `/` か既存ディレクトリならその中へ、それ以外は新しい名前。
         to: String,
     },
     /// 複製する（元はそのまま残る）。
@@ -202,8 +197,7 @@ enum Command {
     },
     /// ドライブとしてマウントする。
     Mount {
-        /// マウント先。Windows はドライブレター（例: `T:`）、
-        /// Linux / macOS はディレクトリのパス（例: `~/tbx`）。
+        /// マウント先（Windows はドライブレター、Linux / macOS はディレクトリ）。
         target: String,
         /// バックエンド。
         #[arg(long, value_enum, default_value_t = MountMode::Auto)]
@@ -327,11 +321,7 @@ enum TrashAction {
     },
 }
 
-/// 一覧の並び順。
-///
-/// サーバは `order` をそのまま受け取る。`NAME` のような大文字や未知の値は
-/// `errno 2`（「ファイルが見つかりません」）になり、原因が分かりにくい。
-/// 取り得る値を引数解析の段階で絞る。
+/// 一覧の並び順。サーバは `order` をそのまま受け取るため、取り得る値を列挙型で絞る。
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum ListOrder {
     /// 名前順。
@@ -367,13 +357,10 @@ enum MountMode {
 }
 
 fn main() -> Result<()> {
-    // 引数の解析だけは自分で行う。`Cli::parse()` は誤った引数で
-    // 標準エラーへ英文を出して `exit(2)` するため、`--json` の約束
-    // （標準出力に JSON だけ）を満たせない。
+    // Cli::parse() は誤引数で英文を出して exit(2) するため、--json の約束を守れない。
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
-            // `--help` / `--version` は clap の正常系。そのまま表示して終わる。
             if matches!(
                 e.kind(),
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
@@ -396,8 +383,6 @@ fn main() -> Result<()> {
         std::env::set_var("TBX_HOME", home);
     }
 
-    // アカウント名を 1 回だけ解決し、以降は環境変数から読む。下位モジュールが
-    // 独自に解釈しないよう、決定はここで閉じる。
     let home = terabox_core::config::tbx_home();
     let account = match accounts::resolve(&home, cli.account.as_deref()) {
         Ok(a) => a,
@@ -430,35 +415,23 @@ fn main() -> Result<()> {
     runtime.block_on(run(cli))
 }
 
-/// コマンドライン引数に `--json` が含まれるか（引数解析に失敗したとき用）。
-///
-/// 解析が失敗した時点では `Cli` が無いため、生の引数を見るしかない。
-/// `--json` はグローバル指定なので、位置を問わず効く。
 fn wants_json(args: &[String]) -> bool {
     args.iter()
         .any(|a| a == "--json" || a == "--json=true" || a == "--json=1")
 }
 
-/// `--json` 指定時にエラーを機械可読な形で出す。
-///
-/// `--json` の約束は「標準出力に JSON だけを出す」なので、失敗時も
-/// `Error: ...` ではなく JSON を出す。終了コードは非 0 のまま。
 fn error_json(err: &anyhow::Error) -> String {
-    // 成功時の JSON は素のオブジェクト（`ok` を持たない）なので、失敗も
-    // 同じ形にして `error` の有無だけで判別できるようにする。
+    // 成功時の JSON は `ok` を持たないため、失敗も同じ形にする。
     let payload = serde_json::json!({
         "error": format!("{err:#}"),
     });
     serde_json::to_string_pretty(&payload).unwrap_or_else(|_| {
-        // シリアライズできないのは異常事態。最低限の形で出す。
         "{\"error\": \"エラーを JSON にできませんでした\"}".to_string()
     })
 }
 
 async fn run(cli: Cli) -> Result<()> {
     let json = cli.json;
-    // `--json` のときは、失敗も JSON で返す。`run_inner` に本体を任せ、
-    // ここでエラーを包み直す。
     match run_inner(cli).await {
         Ok(()) => Ok(()),
         Err(err) if json => {
@@ -552,7 +525,6 @@ fn config() -> Result<Config> {
     Config::load().map_err(|e| anyhow!(e))
 }
 
-/// 現在のアカウント名（`main` が解決済み）。
 fn account_name() -> String {
     terabox_core::config::account_name()
 }
@@ -560,13 +532,10 @@ fn account_name() -> String {
 fn load_session() -> Result<Session> {
     let home = terabox_core::config::tbx_home();
     let account = account_name();
-    // 旧版の 1 件だけのセッションを、初回だけ `default` へ移す。
     migrate_legacy_once(&home, &account)?;
     let kind = secret::detect_kind(&home, &account);
     match secret::load(&home, &account, kind) {
         Ok(Some(s)) => {
-            // 索引に載っていなければ載せる。移行の途中で落ちた場合や、
-            // 索引だけ消えた場合に `accounts` が空のままになるのを防ぐ。
             ensure_indexed(&home, &account, s.uk.clone())?;
             Ok(s)
         }
@@ -577,7 +546,6 @@ fn load_session() -> Result<Session> {
     }
 }
 
-/// 索引に載っていなければ載せる（既にあれば触らない）。
 fn ensure_indexed(
     home: &std::path::Path,
     account: &str,
@@ -594,10 +562,7 @@ fn ensure_indexed(
     accounts::save(home, &index).map_err(|e| anyhow!(e))
 }
 
-/// 旧版の `session` エントリを `default` へ移す。
-///
-/// 新しいスロットへの保存が成功した後にだけ旧エントリを消す。失敗したら旧を
-/// 残す（移行の途中でセッションを失わない）。2 回目以降は旧が無いので何もしない。
+/// 新しいスロットへの保存が成功した後だけ旧エントリを消す。
 fn migrate_legacy_once(home: &std::path::Path, account: &str) -> Result<()> {
     if !account_matches_legacy(account) {
         return Ok(());
@@ -605,7 +570,6 @@ fn migrate_legacy_once(home: &std::path::Path, account: &str) -> Result<()> {
     if !secret::has_legacy() {
         return Ok(());
     }
-    // 既に新しいスロットがあるなら移行済み。旧だけ消す。
     if secret::load(home, account, secret::detect_kind(home, account)).ok().flatten().is_some() {
         let _ = secret::delete_legacy();
         return Ok(());
@@ -618,7 +582,6 @@ fn migrate_legacy_once(home: &std::path::Path, account: &str) -> Result<()> {
     match secret::save(home, account, secret::StoreKind::Keyring, &legacy) {
         Ok(()) => {
             let _ = secret::delete_legacy();
-            // 索引にも載せる。載せないと `tbx accounts` に出てこない。
             let mut index = accounts::load(home).map_err(|e| anyhow!(e))?;
             index.upsert(account, legacy.uk.clone(), chrono::Utc::now().timestamp());
             if index.current.is_empty() {
@@ -634,7 +597,6 @@ fn migrate_legacy_once(home: &std::path::Path, account: &str) -> Result<()> {
     Ok(())
 }
 
-/// 移行の対象になるのは既定名のときだけ。他の名前へ勝手に配らない。
 fn account_matches_legacy(account: &str) -> bool {
     account == accounts::DEFAULT_NAME
 }
@@ -650,14 +612,12 @@ fn map_session_error(e: TbxError) -> anyhow::Error {
         TbxError::Api(ref err) if err.is_not_logged_in() => {
             anyhow!("セッションが失効しています。`tbx login` で再ログインしてください。")
         }
-        // `TbxError::Api` は `ApiError` を source に持つため、`anyhow!(other)` だと
-        // 同じ文言が「Caused by」として二重に出る。文言を 1 回だけ出す。
+        // ApiError を source に持つため、anyhow!(other) では文言が二重に出る。
         TbxError::Api(err) => anyhow!("{err}"),
         other => anyhow!(other),
     }
 }
 
-// ---- 各コマンド ----
 
 struct LoginOptions {
     paste: bool,
@@ -669,10 +629,8 @@ struct LoginOptions {
     store: Option<String>,
 }
 
-/// 標準入力やファイルから受け付ける `ndus` 入力の上限（64 KiB）。
 const MAX_NDUS_INPUT_BYTES: usize = 64 * 1024;
 
-/// 標準入力から読むパスワードの上限（8 KiB）。
 const MAX_PASSWORD_INPUT_BYTES: usize = 8 * 1024;
 
 async fn cmd_login(opts: LoginOptions, json: bool) -> Result<()> {
@@ -732,7 +690,6 @@ async fn cmd_login(opts: LoginOptions, json: bool) -> Result<()> {
             paste_login_interactive().await?
         }
     } else {
-        // 既定は QR ログイン。QR は端末に表示するだけで、GUI は不要。
         login::login_with_qr(json)
             .await
             .map_err(|e| anyhow!("{e}"))?
@@ -760,7 +717,6 @@ async fn cmd_login(opts: LoginOptions, json: bool) -> Result<()> {
         );
     }
 
-    // 索引を更新する。保存に成功した後だけ載せる（載せたのに読めない状態を作らない）。
     let mut index = accounts::load(&home).map_err(|e| anyhow!(e))?;
     let was_new = index.upsert(&target, session.uk.clone(), chrono::Utc::now().timestamp());
     if index.current.is_empty() {
@@ -825,10 +781,7 @@ fn read_ndus_from_stdin() -> Result<String> {
     login::normalize_ndus_input(&text).map_err(|e| anyhow!("{e}"))
 }
 
-/// 標準入力からパスワードを 1 行読む。
-///
-/// 前後の改行・空白だけを落とす（パスワードの内部の空白は保つ）。値を
-/// エラー文・ログに出さない。
+/// 前後の改行だけを落とす（パスワード内部の空白は保つ）。
 fn read_password_from_stdin() -> Result<String> {
     use std::io::Read;
     let mut buf = Vec::new();
@@ -1048,9 +1001,7 @@ async fn cmd_ls(
     let client = api().await?;
     let normalized = terabox_core::vfs::normalize_path(path);
 
-    // ファイルを指定された場合、`/api/list` は空配列を返す（エラーにならない）。
-    // そのまま「空です」と出すと「フォルダがあるのに中身が無い」と誤解される。
-    // 親を一覧して `isdir` を確かめ、ファイルなら 1 行だけ出す。
+    // /api/list はファイルを渡しても空配列を返すため、先に isdir を確かめる。
     if normalized != "/" {
         if let Ok(Some(entry)) = client.entry_kind(&normalized).await {
             if !entry.isdir {
@@ -1092,10 +1043,7 @@ async fn cmd_ls(
         }
     }
     println!();
-    // 打ち切りを見せないと「これで全部」と誤解される。サーバが続きを
-    // 示唆するフィールド（`has_more` / `cursor`）は返らない（実測: どちらも null）。
-    // ちょうど `--num` 件返っただけでは「打ち切り」と「たまたま同数」を
-    // 区別できない。1 件多く要求して確かめる（追加の往復は 1 回だけ）。
+    // has_more / cursor は返らないため、1 件多く要求して続きの有無を確かめる。
     let has_more = if resp.list.len() >= num as usize {
         client
             .list(&normalized, 1, num.saturating_add(1), order, desc)
@@ -1105,7 +1053,6 @@ async fn cmd_ls(
     } else {
         false
     };
-    // ちょうど `--num` 件返っただけでは「打ち切り」と「たまたま同数」を
     if has_more {
         println!(
             "{} 件（続きがあります。`--num` を大きくすると多く表示します）",
@@ -1141,8 +1088,7 @@ async fn cmd_get(
     let cfg = config()?;
     let normalized = terabox_core::vfs::normalize_path(path);
 
-    // `/` は親を持たないため「親の一覧に載っているか」で判定できない。
-    // ルート直下をまとめて取得したい場合に備え、フォルダとして扱う。
+    // / は親を持たないため、フォルダとして一括取得へ回す。
     if normalized == "/" {
         if name.is_some() {
             bail!("`/` に `--name` は使えません。`--output` で保存先を指定してください。");
@@ -1160,7 +1106,6 @@ async fn cmd_get(
         .await;
     }
 
-    // 指定がフォルダなら一括取得へ回す。判定は「親の一覧に載っているか」で行う。
     let target_name = name
         .clone()
         .unwrap_or_else(|| terabox_core::vfs::base_name(&normalized));
@@ -1202,16 +1147,13 @@ async fn cmd_get(
     } else {
         target_name
     };
-    // `--name` はファイル名だけを受ける。`../` や `/` を混ぜると `-o` の外へ
-    // 書けてしまう（実測: `--name ../escaped.txt` で保存先の外に作られた）。
+    // --name はファイル名だけを受ける（区切り文字を混ぜると -o の外へ書ける）。
     ensure_local_name(&file_name)?;
 
     let meta = found;
 
     let dest_dir = output.unwrap_or(cfg.download_dir.clone());
-    // `-o` は保存先ディレクトリ。既存ファイルを渡すと `create_dir_all` が
-    // OS の生エラー（Windows なら os error 183）で落ちる。何を直せばよいかを
-    // 示すため、先に確かめる。
+    // -o にファイルを渡すと create_dir_all が OS の生エラーになるため先に確かめる。
     if dest_dir.is_file() {
         bail!(
             "`-o` には保存先ディレクトリを指定してください（{} はファイルです）。\
@@ -1228,7 +1170,6 @@ async fn cmd_get(
             .with_context(|| format!("既存ファイル {} を消せませんでした", local_path.display()))?;
     }
 
-    // 単一ファイル上限の事前判定。上限が取れている場合だけ止める。
     if let Ok(q) = client.quota().await {
         if let (Some(limit), Some(entry)) = (q.max_file_size_bytes, &meta) {
             if entry.size > limit {
@@ -1257,9 +1198,7 @@ async fn cmd_get(
 
     let outcome = downloader
         .download(&dlink, &req, &mut ledger, |p| match p {
-            // バー（`\r` 上書き）と同居するため、Note の前に改行を入れて
-            // 前のバーを確定させる。改行が無いと「接続 0 本1 分割・…」の
-            // ように 2 つの文言がつながって出る（実測）。
+            // 前のバーを確定させるため、Note の前に改行を入れる。
             Progress::Note(text) => eprintln!("\n{text}"),
             other => eprint!("\r{}", format::progress_line(&other)),
         })
@@ -1292,7 +1231,6 @@ async fn cmd_get(
     Ok(())
 }
 
-/// フォルダを再帰的に辿り、配下のファイルをすべて落とす。
 async fn download_folder(
     client: &ApiClient,
     root: &str,
@@ -1303,9 +1241,7 @@ async fn download_folder(
     json: bool,
 ) -> Result<()> {
     let cfg = config()?;
-    // `-o` は保存先ディレクトリ。既存のファイルを渡すと `create_dir_all` が
-    // OS の生エラー（Windows なら os error 183）で落ちる。何を直せばよいかを
-    // 先に示す（単一ファイルの取得と同じ扱い）。
+    // -o にファイルを渡すと create_dir_all が OS の生エラーになるため先に確かめる。
     if dest_root.is_file() {
         bail!(
             "`-o` には保存先ディレクトリを指定してください（{} はファイルです）。",
@@ -1314,7 +1250,6 @@ async fn download_folder(
     }
     let mut plan = walk::Plan::default();
 
-    // 幅優先で辿る。1 ディレクトリ 1000 件ずつページを送る。
     let mut queue: Vec<Vec<String>> = vec![Vec::new()];
     while let Some(current) = queue.pop() {
         let remote = if current.is_empty() {
@@ -1332,12 +1267,9 @@ async fn download_folder(
                 break;
             }
             walk::extend(&mut plan, &current, &resp.list);
-            // 続きの有無は `has_more` では分からない（実測: 常に欠落）。空のページが
-            // 返るまで番号を進める。短いページで打ち切ると、サーバが要求より小さい
-            // ページを返したときに一覧が途中で切れるため、ここでは打ち切らない。
+            // has_more は返らないため、空ページが来るまで番号を進める。
             page += 1;
         }
-        // 子ディレクトリを積む（深さ優先で回るが、並べ替えで順序を直す）。
         for dir in &plan.dirs {
             if dir.relative_dirs.len() == current.len() + 1
                 && dir.relative_dirs[..current.len()] == current[..]
@@ -1349,7 +1281,6 @@ async fn download_folder(
     walk::sort(&mut plan);
 
     if plan.files.is_empty() && plan.dirs.is_empty() {
-        // `--json` では人間向けの文を出さない（呼び出し側が JSON を読めなくなる）。
         if json {
             println!(
                 "{}",
@@ -1377,7 +1308,6 @@ async fn download_folder(
     }
 
     let total = plan.files.len();
-    // `--json` の標準出力は JSON だけにする（前口上を混ぜると読めなくなる）。
     let announce = format!(
         "{} 件のファイルを {} へ取得します（同時 {} 件）。",
         total,
@@ -1493,15 +1423,10 @@ async fn download_folder(
     Ok(())
 }
 
-/// `--name` が保存先ディレクトリの外を指していないか確かめる。
-///
-/// `--name` はファイル名だけを受ける引数だが、`../x` や `sub/x` を渡すと
-/// `-o` の外や新しいサブフォルダへ書けてしまう（実測: `--name ../escaped.txt`
-/// で保存先の 1 つ上に作られた）。区切り文字と親参照を弾く。
+/// `--name` に区切り文字や親参照を混ぜて保存先の外へ書かせない。
 fn ensure_local_name(name: &str) -> Result<()> {
     use std::path::Component;
     let mut parts = Path::new(name).components();
-    // 1 個だけの `Normal` 要素に限る（`..`・`/`・`\`・ドライブ名は弾く）。
     match (parts.next(), parts.next()) {
         (Some(Component::Normal(_)), None) => Ok(()),
         _ => bail!(
@@ -1510,10 +1435,7 @@ fn ensure_local_name(name: &str) -> Result<()> {
     }
 }
 
-/// `put` に渡せるローカルパスかを確かめる。
-///
-/// Windows でフォルダを渡すと、開く段階で `os error 5`（アクセス拒否）になり
-/// 何を直せばよいか伝わらない。転送を始める前にここで理由を出す。
+/// フォルダを渡すと OS の生エラーになるため、転送前に理由を出す。
 fn ensure_upload_source(local: &Path) -> Result<()> {
     if !local.exists() {
         bail!("{} が見つかりません。", local.display());
@@ -1542,9 +1464,7 @@ async fn cmd_put(local: PathBuf, remote: &str, name: Option<String>, json: bool)
 
     let outcome = uploader
         .upload(&req, &mut ledger, |p| match p {
-            // バー（`\r` 上書き）と同居するため、Note の前に改行を入れて
-            // 前のバーを確定させる。改行が無いと「接続 0 本1 分割・…」の
-            // ように 2 つの文言がつながって出る（実測）。
+            // 前のバーを確定させるため、Note の前に改行を入れる。
             Progress::Note(text) => eprintln!("\n{text}"),
             other => eprint!("\r{}", format::progress_line(&other)),
         })
@@ -1568,10 +1488,7 @@ async fn cmd_put(local: PathBuf, remote: &str, name: Option<String>, json: bool)
     Ok(())
 }
 
-/// `share --save` に渡す `fs_id` の一覧を検証して返す。
-///
-/// `fs_id` が空の項目が混じると、サーバは空の ID を受け取って何も移さずに
-/// 成功を返す。保存前に弾いて理由を出す（黙って「保存しました」と出さない）。
+/// fs_id が空の項目は送っても成功するため、保存前に弾く。
 fn share_save_ids(entries: &[terabox_core::models::FsEntry]) -> Result<Vec<String>> {
     if entries.is_empty() {
         bail!("共有リンクに保存できる項目がありません（一覧が空です）。");
@@ -1666,7 +1583,6 @@ async fn cmd_play(path: &str, player: Option<String>, print_url: bool, json: boo
     Ok(())
 }
 
-/// 利用可能なプレーヤを設定の優先順で探す。
 fn pick_player(cfg: &Config) -> Option<String> {
     for name in &cfg.players {
         if let Some(path) = which::which(name) {
@@ -1758,12 +1674,8 @@ async fn cmd_rm(paths: &[String], json: bool) -> Result<()> {
         .map(|p| terabox_core::vfs::normalize_path(p))
         .collect();
 
-    // `/api/filemanager?opera=delete` は存在しないパスでも `errno 0` を返す
-    // （実測）。そのまま「1 件をゴミ箱へ移動しました」と出すと、消えていない
-    // のに消えたと誤解される。先に実在を確かめ、無いものは理由付きで除外する。
-    //
-    // ただしルートは実在する扱いになる（`entry_kind("/")` が合成のフォルダを
-    // 返す）ため、そのまま通すとルート削除の要求を投げてしまう。先に弾く。
+    // opera=delete は存在しないパスでも errno 0 を返すため、先に実在を確かめる。
+    // entry_kind("/") は合成フォルダを返すため、ルートは別に弾く。
     if normalized.iter().any(|p| p == "/") {
         bail!("ルート `/` は削除できません。消すフォルダやファイルを指定してください。");
     }
@@ -1803,10 +1715,7 @@ async fn cmd_mkdir(path: &str, json: bool) -> Result<()> {
     let client = api().await?;
     let normalized = terabox_core::vfs::normalize_path(path);
 
-    // 既存の名前を指定すると、サーバは `名前_YYYYMMDD_HHMMSS` という別名の
-    // フォルダを作って `errno 0` を返す（実測: `/gate2` → `/gate2_20261130_232127`）。
-    // 黙って別名を作ると「作成しました: /gate2」と表示しつつ `/gate2` は
-    // 変わらないため、利用者は何が起きたか分からない。先に止める。
+    // 既存名を指定するとサーバは別名フォルダを作って errno 0 を返すため先に止める。
     if let Ok(Some(_)) = client.entry_kind(&normalized).await {
         bail!(
             "{normalized} は既に存在します。別の名前を指定してください。"
@@ -1818,7 +1727,6 @@ async fn cmd_mkdir(path: &str, json: bool) -> Result<()> {
         .await
         .map_err(map_session_error)?;
 
-    // 念のため、作成後のパスが要求した名前か確かめる（サーバが別名を作る場合がある）。
     let actual = match client.entry_kind(&normalized).await {
         Ok(Some(entry)) => entry.path,
         _ => normalized.clone(),
@@ -1836,14 +1744,7 @@ async fn cmd_mkdir(path: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `mv` の移動先を `(移動先ディレクトリ, 新しい名前)` に分解する。
-///
-/// 判定は 3 段階:
-/// 1. `to` が末尾 `/` で終わる → そのフォルダの中へ入れる（名前は変えない）。
-/// 2. `to` が既存のディレクトリ → その中へ入れる。
-/// 3. それ以外 → `to` を新しい名前として扱い、親フォルダは変えない。
-///
-/// 2 の確認はサーバへ 1 回問い合わせる（`ls` で一覧が返ればディレクトリ）。
+/// 末尾 `/` か既存ディレクトリなら中へ、それ以外は新しい名前として扱う。
 async fn resolve_mv_target(
     client: &terabox_core::api::ApiClient,
     from: &str,
@@ -1853,16 +1754,12 @@ async fn resolve_mv_target(
     let from_norm = vfs::normalize_path(from);
     let to_norm = vfs::normalize_path(to);
 
-    // 同じ場所を指す要求は、サーバが何もせず `errno 0` を返す（実測:
-    // `mv /edge1 /edge1` が「移動しました」と出たが `/edge1/edge1` は作られず、
-    // 内容も変わらなかった）。成功として表示しない。
+    // 同じ場所を指す要求はサーバが何もせず errno 0 を返すため、成功として表示しない。
     if from_norm == to_norm {
         bail!("移動元と移動先が同じです（{from_norm}）。");
     }
 
-    // `opera=move` / `opera=copy` は存在しない移動元でも `errno 0` を返す
-    // （実測: `cp /no-such-aaa /dest-bbb` が「複製しました」と表示された）。
-    // 先に実在を確かめ、無ければ止める。
+    // opera=move / opera=copy は存在しない移動元でも errno 0 を返すため先に確かめる。
     if client.entry_kind(&from_norm).await.ok().flatten().is_none() {
         bail!("移動元または複製元の {from_norm} が見つかりません。");
     }
@@ -1874,24 +1771,19 @@ async fn resolve_mv_target(
         .ok_or_else(|| anyhow!("移動元のパスにファイル名がありません: {from_norm}"))?
         .to_string();
 
-    // 1) 末尾 `/` は「そのフォルダの中へ」。
     if to.ends_with('/') && to_norm != "/" {
         return Ok((to_norm, base_name));
-    }    // 2) 既存のディレクトリなら中へ。親を一覧して `isdir` を確かめる
-    //    （一覧が空で返るだけでは「存在する」と判定できない）。
+    }
     if to_norm != "/" {
         match client.entry_kind(&to_norm).await {
             Ok(Some(entry)) if entry.isdir => return Ok((to_norm, base_name)),
-            // 同名のファイルがある場合は「新しい名前」ではなく衝突として扱う。
             Ok(Some(_)) => bail!("指定先 {to_norm} はファイルです。フォルダを指定してください。"),
             _ => {}
         }
     }
-    // `/` はルートへ移動。
     if to_norm == "/" {
         return Ok(("/".to_string(), base_name));
     }
-    // 3) 新しい名前。親は移動元の親。
     let dest_dir = vfs::parent_path(&to_norm);
     let new_name = to_norm
         .rsplit('/')
@@ -1902,11 +1794,7 @@ async fn resolve_mv_target(
     Ok((dest_dir, new_name))
 }
 
-/// 移動・複製の着地点が元のフォルダの内側に落ちていないか確かめる。
-///
-/// `/a` を `/a` の中へ入れる要求は、サーバが黙って何もしないまま `errno 0` を
-/// 返す（実測: `mv /edge1 /edge1` も `cp /edge1 /edge1` も「しました」と出たが、
-/// 中に `edge1` は作られなかった）。着地できないので先に止める。
+/// フォルダを自分の内側へ入れる要求は、サーバが何もせず errno 0 を返す。
 fn ensure_target_outside_source(from: &str, target: &str) -> Result<()> {
     if from != "/" {
         if target == from {
@@ -1931,8 +1819,6 @@ async fn cmd_mv(from: &str, to: &str, json: bool) -> Result<()> {
     };
     ensure_target_outside_source(&from_norm, &target)?;
 
-    // 名前だけ変える経路は `opera=rename`（実測で形式が確定している）。
-    // フォルダをまたぐ場合は `opera=move`。
     if same_dir {
         client
             .rename_entry(&from_norm, &new_name)
@@ -1965,8 +1851,7 @@ async fn cmd_cp(from: &str, to: &str, json: bool) -> Result<()> {
     let from_norm = terabox_core::vfs::normalize_path(from);
     let (dest_dir, new_name) = resolve_mv_target(&client, from, to).await?;
 
-    // 同じフォルダへ同じ名前で複製すると衝突する（サーバは newcopy を付けない）。
-    // 黙って上書きするより、先に止めて別名を促す。
+    // 同じフォルダへ同じ名前で複製すると衝突するため、先に止めて別名を促す。
     if terabox_core::vfs::parent_path(&from_norm) == dest_dir
         && from_norm.rsplit('/').next() == Some(new_name.as_str())
     {
@@ -1998,7 +1883,6 @@ async fn cmd_cp(from: &str, to: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-///
 /// 設定が読めない場合でも既定値で動かす（マウントを止める理由にはしない）。
 fn mount_tuning() -> terabox_mount::MountTuning {
     match Config::load() {
@@ -2014,10 +1898,7 @@ fn mount_tuning() -> terabox_mount::MountTuning {
     }
 }
 
-/// 暗号化が有効か（自動起動の登録内容を決めるのに使う）。
-///
-/// `crypt` feature が無いビルドでは常に false。設定が読めない場合も false
-/// （読めないことを暗号化の指示と解釈しない）。
+/// 設定が読めない場合も false（読めないことを暗号化の指示と解釈しない）。
 fn crypt_enabled_for_autostart() -> bool {
     #[cfg(feature = "crypt")]
     {
@@ -2038,7 +1919,6 @@ async fn cmd_mount(target: &str, mode: MountMode, port: u16, crypt: bool) -> Res
 
     #[cfg(feature = "crypt")]
     {
-        // `--crypt` か設定のいずれかが有効なら暗号化でマウントする。
         if crypt || crypt_config_enabled()? {
             return mount_encrypted(session, target, mode, port, tuning).await;
         }
@@ -2057,7 +1937,6 @@ async fn cmd_mount(target: &str, mode: MountMode, port: u16, crypt: bool) -> Res
 
     match mode {
         MountMode::Auto => {
-            // OS ごとに最も自然な方式を選ぶ。Windows は WinFsp、Unix は FUSE。
             if cfg!(windows) {
                 if terabox_mount::winfsp_available() {
                     return terabox_mount::mount_winfsp_tuned(session, target, tuning).await;
@@ -2081,7 +1960,6 @@ async fn cmd_mount(target: &str, mode: MountMode, port: u16, crypt: bool) -> Res
 }
 
 #[cfg(feature = "crypt")]
-/// 設定で暗号化が有効か（`crypt` feature が無いビルドでは常に false）。
 fn crypt_config_enabled() -> Result<bool> {
     #[cfg(feature = "crypt")]
     {
@@ -2095,7 +1973,6 @@ fn crypt_config_enabled() -> Result<bool> {
     }
 }
 
-/// 自動マウントの設定。
 async fn cmd_autostart(action: AutostartAction, json: bool) -> Result<()> {
     match action {
         AutostartAction::Status => {
@@ -2136,7 +2013,6 @@ async fn cmd_autostart(action: AutostartAction, json: bool) -> Result<()> {
         AutostartAction::Enable { target, crypt } => {
             let target = target.unwrap_or_else(autostart::default_target);
             // 暗号化が有効な環境では、指定が無くても暗号化で登録する。
-            // 平文で生えると利用者の意図と違う。
             let use_crypt = crypt || crypt_enabled_for_autostart();
             let what = if use_crypt {
                 format!("`tbx mount {target} --crypt`")
@@ -2171,7 +2047,6 @@ async fn cmd_autostart(action: AutostartAction, json: bool) -> Result<()> {
     }
 }
 
-/// 暗号化してマウントする。
 #[cfg(feature = "crypt")]
 async fn mount_encrypted(
     session: Session,
@@ -2234,12 +2109,7 @@ fn mode_label(mode: MountMode) -> &'static str {
 
 // ---- 暗号化（rclone crypt 互換）。既定は無効 ----
 
-/// 暗号化のパスワードを資格情報ストアから読む。
-// ---- 暗号化のパスワード保管 ----
-//
-// 資格情報ストア（keyring）は musl ビルドで使えない（D-Bus が無い）。musl でも
-// 暗号化を使える必要があるため、keyring が無いビルドでは `secrets/crypt-<key>.json`
-// へ 0600 で保存する。保存先の種類は `secret.rs` の判定と同じ条件にする。
+// keyring が無いビルドでは `secrets/crypt-<key>.json` へ 0600 で保存する。
 
 /// このビルドが資格情報ストアを持ち、暗号化のパスワードを OS の金庫へ置けるか。
 #[cfg(all(
@@ -2262,7 +2132,6 @@ fn crypt_password_entry(secret_key: &str) -> Result<keyring::Entry> {
         .map_err(|e| anyhow!("資格情報ストアを開けません: {e}"))
 }
 
-/// ファイル退避のパス（`secrets/crypt-<key>.json`）。
 #[cfg(feature = "crypt")]
 fn crypt_password_file(secret_key: &str) -> std::path::PathBuf {
     secret::secret_dir(&terabox_core::config::tbx_home())
@@ -2271,7 +2140,6 @@ fn crypt_password_file(secret_key: &str) -> std::path::PathBuf {
 
 #[cfg(feature = "crypt")]
 fn load_crypt_password(secret_key: &str) -> Result<String> {
-    // 自動フォールバックで書かれたファイルが存在する場合は優先して読む。
     let path = crypt_password_file(secret_key);
     if !path.exists() && CRYPT_USE_KEYRING && secret::keyring_availability_issue().is_none() {
         #[cfg(any(target_os = "windows", target_os = "macos", target_env = "gnu"))]
@@ -2337,7 +2205,6 @@ fn store_crypt_password(secret_key: &str, password: &str) -> Result<()> {
     let payload = serde_json::json!({ "password": password });
     std::fs::write(&path, serde_json::to_vec(&payload)?)
         .map_err(|e| anyhow!("{} へ書けません: {e}", path.display()))?;
-    // 0600 にする（Unix）。Windows では ACL を変えない（利用者のプロファイル配下）。
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2349,7 +2216,6 @@ fn store_crypt_password(secret_key: &str, password: &str) -> Result<()> {
     Ok(())
 }
 
-/// 暗号化のパスワードを削除する（`crypt disable --purge` 用）。
 #[cfg(feature = "crypt")]
 fn delete_crypt_password(secret_key: &str) -> Result<bool> {
     let mut removed = false;
@@ -2540,11 +2406,7 @@ async fn cmd_crypt(action: CryptAction, json: bool) -> Result<()> {
 }
 
 
-/// 既存の平文ファイルを暗号化形式へ移す。
-///
-/// 既定は下見（`--apply` を付けるまで何もしない）。暗号化して送り、
-/// サーバ側のサイズが期待値と一致したことを確認してから、元を消す。
-/// 一致しなければ元を残す（移行の途中でデータを失わない）。
+/// 既定は下見。暗号文のサイズ一致を確認してから、明示時のみ元を消す。
 async fn cmd_crypt_migrate(
     path: &str,
     apply: bool,
@@ -2571,7 +2433,6 @@ async fn cmd_crypt_migrate(
         let client = api().await?;
         let root = terabox_core::vfs::normalize_path(path);
 
-        // 対象を集める（再帰）。
         let mut queue = vec![root.clone()];
         let mut files: Vec<(String, String, u64)> = Vec::new();
         let mut dirs: Vec<String> = Vec::new();
@@ -2619,7 +2480,6 @@ async fn cmd_crypt_migrate(
             if apply { "" } else { "（下見のみ）" }
         );
 
-        // 暗号化の名前は、下見でも表示する（何がどうなるかを見せる）。
         if !apply {
             for (remote, rel, size) in files.iter().take(10) {
                 let encrypted = cipher.encrypt_path(rel, false);
@@ -2642,7 +2502,6 @@ async fn cmd_crypt_migrate(
         let mut removed = 0usize;
 
         for (remote, rel, size) in &files {
-            // 1) 平文を読む。
             let plain = match client.dlink(remote).await {
                 Ok(dlink) => {
                     let session = client.session().await;
@@ -2680,7 +2539,6 @@ async fn cmd_crypt_migrate(
                 }
             };
 
-            // 2) 暗号化して、暗号名で送る。
             let sealed = cipher.encrypt_data(&plain);
             let encrypted_rel = cipher.encrypt_path(rel, false);
             let parent_rel = match rel.rfind('/') {
@@ -2688,12 +2546,10 @@ async fn cmd_crypt_migrate(
                 None => "",
             };
 
-            // 親フォルダを（必要なら）暗号名で作る。
             if !parent_rel.is_empty() {
                 let enc_parent = cipher.encrypt_path(parent_rel, true);
                 let enc_parent_abs = format!("/{enc_parent}");
                 if let Err(e) = client.create_dir(&enc_parent_abs).await {
-                    // 既にある場合は失敗してよい（作成済み）。
                     let _ = e;
                 }
             }
@@ -2727,7 +2583,6 @@ async fn cmd_crypt_migrate(
                 continue;
             }
 
-            // 3) 送った暗号文のサイズを確認する（黙って成功を装わない）。
             let expected = cipher.encrypted_size(plain.len() as u64);
             let enc_full = format!(
                 "{}/{}",
@@ -2758,7 +2613,6 @@ async fn cmd_crypt_migrate(
             }
             moved += 1;
 
-            // 4) 元を消す（明示時のみ）。
             if delete_source {
                 match client.delete(&[remote.clone()]).await {
                     Ok(_) => removed += 1,
@@ -2811,7 +2665,6 @@ async fn cmd_tui() -> Result<()> {
 fn cmd_transfers(json: bool, forget: &[i64], clear: bool, yes: bool) -> Result<()> {
     let mut ledger = Ledger::open(&terabox_core::config::ledger_path()).map_err(|e| anyhow!(e))?;
 
-    // `--clear` は記録を捨てるだけ。サーバ側の未完了転送には触らない。
     if clear {
         if !yes {
             bail!("未完了の記録をすべて消します。実行するには `--yes` を付けてください。");
@@ -2829,7 +2682,6 @@ fn cmd_transfers(json: bool, forget: &[i64], clear: bool, yes: bool) -> Result<(
     }
 
     if !forget.is_empty() {
-        // 存在しない ID を黙って成功にしない（実測: 999 でも「1 件」と出た）。
         let mut removed = 0usize;
         let mut missing: Vec<i64> = Vec::new();
         for id in forget {
@@ -2906,8 +2758,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         Err(e) => checks.push(("設定".into(), false, format!("{e}"))),
     }
 
-    // 表示環境（GUI の有無）。ログインは QR を端末に出すだけなので、
-    // GUI が無くても既定のログイン経路が使える。
     {
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -2929,7 +2779,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         }
     }
 
-    // 秘密ストア（D-Bus / Secret Service / Keyring / file）
     {
         let store_env = non_empty_env("TBX_STORE");
         let issue = secret::keyring_availability_issue();
@@ -2958,8 +2807,7 @@ async fn cmd_doctor(json: bool) -> Result<()> {
             "セッション".into(),
             true,
             format!(
-                // `can_write()` は保存済みセッションの申告値で、実際に受け付けるかは
-                // 書き込みのたびに判定される（`need verify` で拒否される状態がある）。
+                // can_write() は申告値で、実際の可否は書き込み時に判定される。
                 "アカウント {account}（保存先 {}）/ {} / 書き込み申告 {}",
                 kind.label(),
                 s.account_label(),
@@ -2993,7 +2841,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         Err(e) => checks.push(("アカウント".into(), false, e)),
     }
 
-    // TLS / CA 検証とプロキシ環境変数
     let cfg = config().unwrap_or_default();
     {
         let ca = terabox_core::http::inspect_ca_env();
@@ -3076,8 +2923,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
                 let missing = if q.unavailable.is_empty() {
                     "全項目を取得".to_string()
                 } else {
-                    // 件数だけでは何が取れていないか分からない。理由まで出す
-                    // （`tbx quota` の「取得できなかった項目」と同じ文面）。
                     format!(
                         "未取得 {} 項目: {}",
                         q.unavailable.len(),
@@ -3104,8 +2949,7 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         )),
     }
 
-    // QR ログイン API の疎通。`/login` から browserid と pcftoken が取れるかだけを見る。
-    // QR の発行はしない（診断で副作用を増やさない）。
+    // /login から browserid と pcftoken が取れるかだけを見る（QR は発行しない）。
     {
         let base = cfg.base_url.trim_end_matches('/');
         match login::probe_qr_login_api(base).await {
@@ -3118,8 +2962,7 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         }
     }
 
-    // メール + パスワード経路の Captcha が取れるか。課題の取得だけを見て、
-    // `checkslide` は送らない（診断で試行回数を消費しない）。
+    // getslide の取得だけを見て、checkslide は送らない（試行回数を消費しない）。
     match terabox_core::captcha::probe_getslide().await {
         Ok(()) => checks.push((
             "Captcha API".into(),
@@ -3140,7 +2983,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         },
     ));
 
-    // 初心者が最初に見るべき状態。有効/無効と、有効時の注意を 1 行で出す。
     #[cfg(feature = "crypt")]
     match terabox_core::crypt::CryptConfig::load() {
         Ok(cfg) => {
@@ -3205,13 +3047,11 @@ mod tests {
         let text = error_json(&err);
         let value: serde_json::Value = serde_json::from_str(&text).expect("JSON として読める");
         assert_eq!(value["error"], serde_json::json!("何かの失敗"));
-        // 成功時の JSON に `ok` は無いので、失敗側にも足さない。
         assert!(value.get("ok").is_none(), "{text}");
     }
 
     #[test]
     fn error_json_flattens_context_chain() {
-        // 原因の連鎖は `{err:#}` で 1 本の文にする（読む側が追えるように）。
         let err = anyhow!("外側").context("内側");
         let text = error_json(&err);
         let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
@@ -3223,23 +3063,19 @@ mod tests {
 
     #[test]
     fn wants_json_detects_global_flag() {
-        // 引数解析に失敗したときは生の引数から `--json` を探す。
         assert!(wants_json(&["tbx".into(), "--json".into(), "ls".into()]));
         assert!(wants_json(&["tbx".into(), "ls".into(), "--json".into()]));
         assert!(wants_json(&["tbx".into(), "--json=true".into()]));
         assert!(!wants_json(&["tbx".into(), "ls".into()]));
-        // 部分一致は拾わない（`--json-file` のような別オプションを誤認しない）。
         assert!(!wants_json(&["tbx".into(), "--json-file=x".into()]));
     }
 
     #[test]
     fn mv_target_splits_name_and_directory() {
         use terabox_core::vfs;
-        // 名前だけを変える場合: 親は移動元の親。
         let to = vfs::normalize_path("/a/b/new");
         assert_eq!(vfs::parent_path(&to), "/a/b");
         assert_eq!(to.rsplit('/').next(), Some("new"));
-        // 末尾 `/` は「そのフォルダの中へ」。名前は移動元のまま。
         let dir = vfs::normalize_path("/a/b/");
         assert_eq!(dir, "/a/b");
         assert_eq!("/a/b/x".rsplit('/').next(), Some("x"));
@@ -3251,13 +3087,10 @@ mod tests {
         std::fs::create_dir_all(base.join("dir")).expect("作業ディレクトリを作れる");
         std::fs::write(base.join("dir/file.txt"), b"x").expect("ファイルを書ける");
 
-        // フォルダは OS の生エラーではなく理由を返す。
         let err = ensure_upload_source(&base.join("dir")).expect_err("フォルダは弾く");
         assert!(err.to_string().contains("フォルダ"), "{err}");
-        // 無いパスも理由を返す。
         let err = ensure_upload_source(&base.join("nope")).expect_err("無いパスは弾く");
         assert!(err.to_string().contains("見つかりません"), "{err}");
-        // 通常のファイルは通す。
         ensure_upload_source(&base.join("dir/file.txt")).expect("ファイルは通す");
 
         let _ = std::fs::remove_dir_all(&base);
@@ -3265,15 +3098,11 @@ mod tests {
 
     #[test]
     fn target_inside_source_is_refused() {
-        // 自分自身と同じ場所。
         assert!(ensure_target_outside_source("/a", "/a").is_err());
-        // 自分の内側。
         assert!(ensure_target_outside_source("/a", "/a/b").is_err());
         assert!(ensure_target_outside_source("/a/b", "/a/b/c/d").is_err());
-        // 兄弟・別名は通す（前方一致だけで弾かない）。
         assert!(ensure_target_outside_source("/a", "/ab").is_ok());
         assert!(ensure_target_outside_source("/a", "/b/a").is_ok());
         assert!(ensure_target_outside_source("/a", "/").is_ok());
-        // ルートは分解できないので判定しない。
         assert!(ensure_target_outside_source("/", "/x").is_ok());
     }

@@ -1,20 +1,6 @@
-//! rclone crypt 互換の暗号化。
+//! rclone crypt 互換の暗号化（scrypt 鍵導出 / SecretBox 64 KiB チャンク / AES-256 EME の名前）。
 //!
-//! 仕様は rclone の `backend/crypt/cipher.go` と `docs/content/crypt.md`、
-//! EME は `github.com/rfjakob/eme` を根拠にしている。互換であることの意味は
-//! 「同じパスワードと同じ salt で、rclone が復号できる」ことなので、実装の
-//! 正否は rclone 本体との突き合わせで決める（自己申告では検証にならない）。
-//!
-//! - 鍵導出: scrypt(N=16384, r=8, p=1) で 80 バイト。
-//!   `dataKey`(32) + `nameKey`(32) + `nameTweak`(16) に分割する。
-//! - 内容: NaCl SecretBox（XSalsa20-Poly1305）。64 KiB のチャンク。
-//!   ファイル先頭に `RCLONE\0\0` + 24 バイト nonce。
-//! - 名前: AES-256 の EME。16 バイト単位に PKCS#7 でパディングし、
-//!   base32hex（小文字・パディング無し）で表す。
-//!
-//! ## バイト順（実測で確定）
-//! Go の `secretbox.Seal` も Rust の `aead` も「暗号文 || タグ」の順で返す。
-//! rclone が作った実ファイルをそのまま復号できたため、並べ替えは行わない。
+//! 互換の意味は「同じパスワードと salt で rclone が復号できる」ことなので、正否は rclone 本体との突き合わせで決める。
 
 use std::path::PathBuf;
 
@@ -27,7 +13,6 @@ use crate::error::TbxError;
 /// ファイル先頭の識別子（8 バイト）。
 pub const FILE_MAGIC: &[u8; 8] = b"RCLONE\x00\x00";
 
-/// nonce の長さ。
 pub const NONCE_SIZE: usize = 24;
 
 /// ヘッダ全体（magic + nonce）。
@@ -36,13 +21,11 @@ pub const HEADER_SIZE: usize = 8 + NONCE_SIZE;
 /// 認証タグの長さ（SecretBox のオーバーヘッド）。
 pub const TAG_SIZE: usize = 16;
 
-/// 1 チャンクの平文バイト数。
 pub const CHUNK_SIZE: usize = 64 * 1024;
 
 /// 暗号化された 1 チャンクの最大長（タグ + 平文）。
 pub const CHUNK_MAX: usize = TAG_SIZE + CHUNK_SIZE;
 
-/// 名前の暗号ブロック長。
 pub const NAME_BLOCK: usize = 16;
 
 /// salt を省いたときに rclone が使う固定値。
@@ -50,25 +33,23 @@ const DEFAULT_SALT: [u8; 16] = [
     0xA8, 0x0D, 0xF4, 0x3A, 0x8F, 0xBD, 0x03, 0x08, 0xA7, 0xCA, 0xB8, 0x3E, 0x58, 0x1F, 0x86, 0xB1,
 ];
 
-/// 暗号化されたファイル名の末尾に付く拡張子（`off` モードのみ）。
+/// `off` モードで暗号化されたファイル名の末尾に付く拡張子。
 pub const DEFAULT_SUFFIX: &str = ".bin";
 
 /// 設定の保存形式。秘密（パスワード）は含めない。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct CryptConfig {
-    /// 暗号化を有効にするか。**既定は false**。
+    /// 既定は false。
     #[serde(default)]
     pub enabled: bool,
     /// パスワードを預ける資格情報ストアのキー名。
     #[serde(default = "default_secret_key")]
     pub secret_key: String,
-    /// salt（`password2`）。空なら rclone の既定 salt を使う。
+    /// 空なら rclone の既定 salt を使う。
     #[serde(default)]
     pub salt: String,
-    /// ファイル名の暗号化方式（`standard` / `off` / `obfuscate`）。
     #[serde(default = "default_filename_mode")]
     pub filename_encryption: String,
-    /// ディレクトリ名も暗号化するか。
     #[serde(default = "default_true")]
     pub directory_name_encryption: bool,
 }
@@ -98,12 +79,11 @@ impl Default for CryptConfig {
 }
 
 impl CryptConfig {
-    /// 設定ファイルのパス。
     pub fn path() -> PathBuf {
         crate::config::tbx_home().join("crypt.toml")
     }
 
-    /// 読み込む。無ければ既定（無効）。
+    /// 無ければ既定（無効）を返す。
     pub fn load() -> Result<Self, TbxError> {
         let path = Self::path();
         if !path.exists() {
@@ -115,7 +95,7 @@ impl CryptConfig {
         Ok(cfg)
     }
 
-    /// 保存する。秘密は書かない。
+    /// 秘密は書かない。
     pub fn save(&self) -> Result<(), TbxError> {
         let path = Self::path();
         if let Some(parent) = path.parent() {
@@ -127,7 +107,6 @@ impl CryptConfig {
         Ok(())
     }
 
-    /// 名前の暗号化方式を解釈する。
     pub fn name_mode(&self) -> Result<NameMode, TbxError> {
         match self.filename_encryption.as_str() {
             "standard" => Ok(NameMode::Standard),
@@ -142,15 +121,12 @@ impl CryptConfig {
 /// ファイル名の暗号化方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameMode {
-    /// 暗号化する（既定）。
     Standard,
     /// 暗号化せず、`.bin` を付けるだけ。
     Off,
 }
 
-/// 鍵素材から組み立てた暗号器。
-///
-/// `Debug` は鍵を出さない。
+/// 鍵素材から組み立てた暗号器（`Debug` は鍵を出さない）。
 pub struct Cipher {
     data_key: [u8; 32],
     name_key: [u8; 32],
@@ -187,10 +163,8 @@ impl Cipher {
         let mode = config.name_mode()?;
         let mut key = [0u8; 80];
 
-        // `Params::new` の `len` は 10..=64 しか許さないが、`scrypt()` は
-        // 出力長を `output` スライスから取る（`len` は計算に使われない）。
-        // rclone は 80 バイト必要なので、妥当な `len` を渡して 80 バイトの
-        // 出力スライスを渡す。
+        // `Params::new` の `len` は 10..=64 しか許さない。rclone は 80 バイト必要だが、
+        // `scrypt()` は出力長を `output` スライスから取るので、妥当な `len` を渡す。
         let params = Params::new(14, 8, 1, 32)
             .map_err(|e| TbxError::Other(format!("scrypt のパラメータが不正です: {e}")))?;
         let salt_bytes: Vec<u8> = if salt.is_empty() {
@@ -209,7 +183,6 @@ impl Cipher {
         name_tweak.copy_from_slice(&key[64..80]);
         key.zeroize();
 
-
         Ok(Self {
             data_key,
             name_key,
@@ -220,9 +193,6 @@ impl Cipher {
         })
     }
 
-    // ---- 名前 ----
-
-    /// 1 セグメントを暗号化する。
     pub fn encrypt_segment(&self, plaintext: &str) -> String {
         if plaintext.is_empty() {
             return String::new();
@@ -234,9 +204,7 @@ impl Cipher {
             &padded,
             crate::eme::Direction::Encrypt,
         ) else {
-            // パディング後は必ず 16 の倍数で、2048 バイト以内に収まる想定。
-            // ここに来るのはセグメントが長すぎる場合だけ。空を返すと名前が
-            // 消えるので、呼び出し側が検出できる形にする。
+            // ここへ来るのはセグメントが長すぎる場合だけ。空文字を返して呼び出し側に検出させる。
             return String::new();
         };
         BASE32HEX_NOPAD
@@ -244,7 +212,6 @@ impl Cipher {
             .to_ascii_lowercase()
     }
 
-    /// 1 セグメントを復号する。
     pub fn decrypt_segment(&self, ciphertext: &str) -> Result<String, TbxError> {
         if ciphertext.is_empty() {
             return Ok(String::new());
@@ -285,7 +252,7 @@ impl Cipher {
         Ok(text)
     }
 
-    /// パスを暗号化する。`is_dir` は最後のセグメントの扱いだけに影響する。
+    /// `is_dir` は最後のセグメントの扱いだけに影響する。
     pub fn encrypt_path(&self, path: &str, is_dir: bool) -> String {
         if self.mode == NameMode::Off {
             return format!("{path}{}", self.suffix);
@@ -294,7 +261,6 @@ impl Cipher {
         let mut out: Vec<String> = Vec::with_capacity(segments.len());
         for (i, segment) in segments.iter().enumerate() {
             let is_last = i == segments.len() - 1;
-            // ディレクトリ名を残す設定では、最後以外をそのまま通す。
             if !self.encrypt_dir_names && !is_last && is_dir {
                 out.push(segment.to_string());
                 continue;
@@ -308,7 +274,6 @@ impl Cipher {
         out.join("/")
     }
 
-    /// パスを復号する。
     pub fn decrypt_path(&self, path: &str, is_dir: bool) -> Result<String, TbxError> {
         if self.mode == NameMode::Off {
             let trimmed = path.strip_suffix(&self.suffix).unwrap_or(path);
@@ -329,9 +294,6 @@ impl Cipher {
         Ok(out.join("/"))
     }
 
-    // ---- 内容 ----
-
-    /// 平文サイズから暗号文サイズを求める（rclone と同じ式）。
     pub fn encrypted_size(&self, plain: u64) -> u64 {
         let blocks = plain / CHUNK_SIZE as u64;
         let residue = plain % CHUNK_SIZE as u64;
@@ -342,7 +304,6 @@ impl Cipher {
         size
     }
 
-    /// 暗号文サイズから平文サイズを求める。
     pub fn decrypted_size(&self, encrypted: u64) -> Result<u64, TbxError> {
         if encrypted < HEADER_SIZE as u64 {
             return Err(TbxError::Other(
@@ -368,7 +329,6 @@ impl Cipher {
         Ok(plain)
     }
 
-    /// 平文全体を暗号化する。
     pub fn encrypt_data(&self, plain: &[u8]) -> Vec<u8> {
         let mut nonce = [0u8; NONCE_SIZE];
         crate::crypt::fill_random(&mut nonce);
@@ -388,7 +348,6 @@ impl Cipher {
         out
     }
 
-    /// 暗号文全体を復号する。
     pub fn decrypt_data(&self, sealed: &[u8]) -> Result<Vec<u8>, TbxError> {
         if sealed.len() < HEADER_SIZE {
             return Err(TbxError::Other(
@@ -422,11 +381,7 @@ impl Cipher {
         Ok(plain)
     }
 
-    /// 範囲読み出しに必要な「暗号文の範囲」を返す。
-    ///
-    /// 戻り値は `(暗号文の開始, 暗号文の終了)`。ヘッダ（`0..HEADER_SIZE`）は
-    /// 別途読む必要がある。I/O を非同期で行いたい呼び出し元が、先にこの
-    /// 範囲を求めて取得し、[`Self::decrypt_range_from`] へ渡す。
+    /// 範囲読み出しに必要な「暗号文の範囲」を返す。ヘッダ（`0..HEADER_SIZE`）は別途読む。
     pub fn range_plan(&self, offset: u64, length: u64) -> (u64, u64) {
         if length == 0 {
             return (HEADER_SIZE as u64, HEADER_SIZE as u64);
@@ -439,10 +394,7 @@ impl Cipher {
         (start, start + blocks * block_total)
     }
 
-    /// 取得済みのヘッダと本文から、平文の範囲を組み立てる（I/O なし）。
-    ///
-    /// `header` は `0..HEADER_SIZE`、`body` は [`Self::range_plan`] が返した
-    /// 範囲の暗号文。`offset` は平文側の開始位置。
+    /// 取得済みのヘッダと本文から平文の範囲を組み立てる（I/O なし）。
     pub fn decrypt_range_from(
         &self,
         offset: u64,
@@ -506,10 +458,7 @@ fn nonce_increment(nonce: &mut [u8; NONCE_SIZE]) {
     }
 }
 
-/// SecretBox で封印する。
-///
-/// Go の `secretbox.Seal` も Rust の `aead` も **「暗号文 || タグ」** の順で
-/// 返す（実測: rclone が作った暗号文をそのまま復号できた）。並べ替えは不要。
+/// SecretBox で封印する（出力は「暗号文 || タグ」。Go の `secretbox.Seal` と同じ並び）。
 fn seal(key: &[u8; 32], nonce: &[u8; NONCE_SIZE], plain: &[u8]) -> Vec<u8> {
     use xsalsa20poly1305::aead::{Aead, KeyInit as _};
     use xsalsa20poly1305::{Nonce, XSalsa20Poly1305};
@@ -709,11 +658,9 @@ mod tests {
     #[test]
     fn size_formulas_match_rclone_docs() {
         let c = cipher();
-        // ドキュメントの例: 1 バイト -> 32 + 17 = 49 バイト。
+        // rclone ドキュメントの例（1 バイト -> 49 バイト、1 MiB -> 1048864 バイト）と、その逆算。
         assert_eq!(c.encrypted_size(1), 49);
-        // 1 MiB -> 1048864 バイト。
         assert_eq!(c.encrypted_size(1024 * 1024), 1048864);
-        // 逆算も一致する。
         assert_eq!(c.decrypted_size(49).unwrap(), 1);
         assert_eq!(c.decrypted_size(1048864).unwrap(), 1024 * 1024);
     }
@@ -733,7 +680,6 @@ mod tests {
         nonce_increment(&mut all);
         assert!(all.iter().all(|b| *b == 0), "全 0xFF で全部 0 にならない");
 
-        // 通常は 1 だけ増える。
         let mut plain = [0u8; NONCE_SIZE];
         nonce_increment(&mut plain);
         assert_eq!(plain[0], 1);

@@ -1,17 +1,6 @@
-//! 転送エンジン（分割ダウンロード / 分割アップロード）。
+//! 転送エンジン（分割ダウンロード / 分割アップロード）。進捗は台帳へ逐次書き、再開時はその続きから送る。
 //!
-//! ## ダウンロード
-//! dlink に対して `Range` を指定し、`conn` 本の分割を並行に流す。各分割は
-//! 出力ファイルの該当オフセットへ直接書き込み（`seek` + `write`）、台帳の
-//! `written` を逐次更新する。再開時は `written` の続きから再開する。
-//!
-//! ## アップロード
-//! `precreate` で `uploadid` を取り、パート単位で MD5 を計算して
-//! `superfile2` へ送る。送信済みパートは台帳に記録し、再開時に飛ばす。
-//!
-//! ## 速度制御
-//! 接続の開始を時間軸へ均等分散させ、数百 ms のジッターを入れる。無料枠の
-//! 帯域制限下では、同時バーストで全接続が絞られるより分散した方が総量が伸びる。
+//! 接続の開始は時間軸へ均等分散させる。帯域制限下では同時バーストより分散した方が総量が伸びる。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,22 +22,16 @@ use crate::store::{Kind, Ledger, State};
 /// 転送の進捗イベント。
 #[derive(Debug, Clone)]
 pub enum Progress {
-    /// 転送全体の進捗。
     Overall {
-        /// 完了バイト数。
         done: u64,
-        /// 総バイト数。
         total: u64,
-        /// 現在の速度（バイト/秒）。
         bytes_per_sec: f64,
-        /// 分割ごとの状態。
         parts: Vec<PartProgress>,
     },
     /// 情報メッセージ（人間向け）。
     Note(String),
 }
 
-/// 分割 1 本の進捗。
 #[derive(Debug, Clone)]
 pub struct PartProgress {
     pub index: u32,
@@ -57,24 +40,19 @@ pub struct PartProgress {
     pub state: State,
 }
 
-/// ダウンロード要求。
 #[derive(Debug, Clone)]
 pub struct DownloadRequest {
     /// リモートの絶対パス。
     pub remote_path: String,
-    /// `fs_id`（分からなければ空）。
+    /// 分からなければ空。
     pub fs_id: String,
-    /// 保存先ファイルパス。
     pub local_path: PathBuf,
-    /// 期待サイズ（不明なら `None`。サーバ応答から決める）。
+    /// 不明なら `None` で、サーバ応答から決める。
     pub expected_size: Option<u64>,
-    /// 分割接続数。
     pub connections: u8,
-    /// 1 分割の目標サイズ（バイト）。
     pub part_size: u64,
 }
 
-/// ダウンロード結果。
 #[derive(Debug, Clone)]
 pub struct DownloadOutcome {
     pub local_path: PathBuf,
@@ -82,7 +60,6 @@ pub struct DownloadOutcome {
     pub resumed_from: u64,
 }
 
-/// ダウンローダ。
 pub struct Downloader {
     client: Client,
     cookie: String,
@@ -90,8 +67,7 @@ pub struct Downloader {
 }
 
 impl Downloader {
-    /// セッションから作る。UA はセッションのものをそのまま使う
-    /// （dlink 取得時と一致させる必要がある）。
+    /// UA はセッションのものを使う（dlink 取得時と一致させる必要がある）。
     pub fn new(session: &Session) -> Result<Self, TbxError> {
         let client = crate::http::client_builder()?
             .timeout(Duration::from_secs(120))
@@ -104,11 +80,8 @@ impl Downloader {
         })
     }
 
-    /// 既存の `Client` を使って作る。
-    ///
-    /// `new` は呼ぶたびに接続プールを作る。マウントの読み出しは 1 チャンクごとに
-    /// `read_range` を呼ぶため、毎回作るとハンドシェイクとプールの初期化が
-    /// 積み上がる。マウント側は 1 個を作って使い回す。
+    /// マウントの読み出しは 1 チャンクごとに `read_range` を呼ぶので、`Client` を使い回す
+    /// （毎回作るとハンドシェイクとプールの初期化が積み上がる）。
     pub fn with_client(session: &Session, client: Client) -> Self {
         Self {
             client,
@@ -148,12 +121,11 @@ impl Downloader {
         )?;
         let mut parts = ledger.set_parts(transfer_id, total, req.connections, req.part_size)?;
 
-        // 実ファイル長と台帳の食い違いを解消する（安全側 = 実ファイルを正とする）。
+        // 実ファイルを正とする（台帳より短ければ、はみ出した分割を巻き戻す）。
         let actual = std::fs::metadata(&req.local_path).map(|m| m.len()).unwrap_or(0);
         if actual < total {
             for part in parts.iter_mut() {
                 if part.written > 0 {
-                    // 分割の書き込みが実際のファイル長を超えていたら巻き戻す。
                     let end = part.offset + part.written;
                     if end > actual {
                         part.written = 0;
@@ -166,7 +138,6 @@ impl Downloader {
         let resumed_from: u64 = parts.iter().map(|p| p.written).sum();
 
         if total == 0 {
-            // 0 バイト: 空ファイルを作って完了。
             tokio::fs::write(&req.local_path, b"").await?;
             ledger.set_transfer_state(transfer_id, State::Done, 0)?;
             on_progress(Progress::Note("0 バイトのファイルを作成しました".into()));
@@ -187,7 +158,6 @@ impl Downloader {
         let done_counter = Arc::new(AtomicU64::new(resumed_from));
         let started = Instant::now();
 
-        // 未完了の分割だけを対象にする。
         let pending: Vec<(u32, u64, u64, u64)> = parts
             .iter()
             .filter(|p| p.state != State::Done || p.written < p.length)
@@ -208,7 +178,6 @@ impl Downloader {
             let delay = spread.get(slot).copied().unwrap_or(Duration::ZERO);
             let done_counter = Arc::clone(&done_counter);
             futures.push(tokio::spawn(async move {
-                // 接続開始を分散させる。先頭は待たず、以降をずらす。
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
@@ -258,7 +227,7 @@ impl Downloader {
             }
         }
 
-        // 残ったイベントを吐き切る。
+        // 残ったイベントを吐き切る（台帳へ反映してから完了判定する）。
         while let Ok((index, written, state)) = rx.try_recv() {
             let _ = ledger.update_part(transfer_id, index, written, state);
         }
@@ -336,10 +305,7 @@ impl Downloader {
         resp.content_length()
     }
 
-    /// 範囲読み出し（マウントの読み取りに使う）。
-    ///
-    /// 分割ダウンロードと違い、その場で指定範囲だけを取って返す。巨大ファイルの
-    /// 一部分だけを見る用途（プレビュー、先頭ヘッダの確認）を想定する。
+    /// 指定範囲だけをその場で取って返す（マウントの読み取りに使う）。
     pub async fn read_range(
         &self,
         dlink: &str,
@@ -424,7 +390,7 @@ where
     Ok(())
 }
 
-/// 接続開始の分散スケジュール。先頭は 0、以降は等間隔 + ジッター。
+/// 接続開始の分散スケジュール。先頭は 0、以降は等間隔 + 0〜200ms のジッター。
 fn spread_delay(count: usize) -> Vec<Duration> {
     if count <= 1 {
         return vec![Duration::ZERO];
@@ -515,7 +481,7 @@ async fn fetch_part(
     file.flush().await?;
 
     if written < length {
-        // サーバが途中で切った場合。状態は Partial のまま返し、呼び出し側が再試行する。
+        // サーバが途中で切った。状態は Partial のまま返し、呼び出し側が再試行する。
         let _ = tx.send((index, written, State::Partial));
         return Err(TbxError::Other(format!(
             "分割 {index} が途中で終わりました（{written}/{length} バイト）"
@@ -529,17 +495,15 @@ async fn fetch_part(
 /// アップロード要求。
 #[derive(Debug, Clone)]
 pub struct UploadRequest {
-    /// ローカルファイル。
     pub local_path: PathBuf,
     /// 保存先ディレクトリ（`/` 始まり）。
     pub remote_dir: String,
-    /// 保存名。`None` ならローカルのファイル名。
+    /// `None` ならローカルのファイル名。
     pub remote_name: Option<String>,
-    /// パートサイズ（バイト）。TeraBox の推奨は 4MiB。
+    /// TeraBox の推奨は 4MiB。
     pub part_size: u64,
 }
 
-/// アップロード結果。
 #[derive(Debug, Clone)]
 pub struct UploadOutcome {
     pub remote_path: String,
@@ -558,7 +522,7 @@ impl Uploader {
         Self { api }
     }
 
-    /// アップロードする。送信済みパートは台帳から飛ばす。
+    /// 送信済みパートは台帳から飛ばす。
     pub async fn upload<F>(
         &mut self,
         req: &UploadRequest,
@@ -582,7 +546,7 @@ impl Uploader {
         let remote_path = join_remote(&req.remote_dir, &name);
         let local_display = req.local_path.display().to_string();
 
-        // パート分割と MD5 を先に計算する（送信しながら計算すると再開時に不整合になる）。
+        // MD5 は送信前に全部計算する（送信しながらだと再開時に不整合になる）。
         let data = tokio::fs::read(&req.local_path).await?;
         let chunk = req.part_size.max(1) as usize;
         let mut md5s: Vec<String> = Vec::new();
@@ -593,7 +557,7 @@ impl Uploader {
             md5s.push(hex::encode(h.finalize()));
         }
         if md5s.is_empty() {
-            // 0 バイトでも 1 パートとして扱う。
+            // 0 バイトファイルも 1 パートとして扱う。
             use md5::{Digest, Md5};
             let mut h = Md5::new();
             h.update([]);
@@ -621,9 +585,7 @@ impl Uploader {
             .precreate(&remote_path, size, &md5s)
             .await
             .map_err(|e| {
-                // 受付が拒否されたまま `pending` を残すと、`tbx transfers` が
-                // 「送信中」と表示し続ける（実測: `need verify` で拒否された
-                // アップロードが 7 件 pending のまま並んだ）。
+                // 拒否された受付を `pending` のまま残すと `tbx transfers` が「送信中」と表示し続ける。
                 let _ = ledger.set_transfer_state(transfer_id, State::Failed, 0);
                 e
             })?;
@@ -712,7 +674,6 @@ impl Uploader {
             });
         }
 
-        // 0 バイトファイルは chunks() が空になるため、明示的に 1 パート扱いで確定する。
         if size == 0 {
             let _ = self
                 .api
@@ -728,9 +689,7 @@ impl Uploader {
             .await?;
         ledger.set_transfer_state(transfer_id, State::Done, size)?;
 
-        // 同名パスが既にあると、サーバは `name_YYYYMMDD_HHMMSS.ext` を作る（実測）。
-        // 要求した名前と違う名前で確定した場合は、その旨を伝える。黙って
-        // 「アップロードしました: /ovw.bin」と出すと、上書きしたと誤解される。
+        // 同名パスがあるとサーバは `name_YYYYMMDD_HHMMSS.ext` で確定する。黙って元の名前を出すと上書きしたと誤解される。
         let confirmed = created
             .get("path")
             .and_then(|v| v.as_str())
@@ -756,7 +715,7 @@ impl Uploader {
     }
 }
 
-/// リモートパスを結合する。`dir` が `/` で終わっていなくても正しく繋ぐ。
+/// `dir` が `/` で終わっていなくても正しく繋ぐ。
 pub fn join_remote(dir: &str, name: &str) -> String {
     let dir = dir.trim_end_matches('/');
     if dir.is_empty() {

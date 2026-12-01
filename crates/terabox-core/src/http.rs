@@ -1,13 +1,7 @@
 //! HTTP クライアント構築と TLS / CA・プロキシ環境の診断。
 //!
-//! `reqwest` は `rustls-tls-native-roots` と `rustls-tls-webpki-roots` の両方を
-//! 有効にしている。これにより通常の公開 CA に加え、OS のネイティブ CA ストア
-//! および `SSL_CERT_FILE` / `SSL_CERT_DIR`（TLS 中継プロキシや企業 CA）を
-//! 信頼できる。
-//!
-//! `rustls-native-certs` は Linux では `SSL_CERT_FILE` を参照するが、Windows /
-//! macOS では OS ストアのみを見る。全 OS で一貫して `SSL_CERT_FILE` を効かせる
-//! ため、ここでは `SSL_CERT_FILE` の PEM バンドルも明示的に追加登録する。
+//! `rustls-native-certs` は Windows / macOS で OS ストアしか見ないので、全 OS で `SSL_CERT_FILE` を
+//! 効かせるため PEM バンドルを明示的に追加登録する。
 
 use std::path::Path;
 
@@ -18,34 +12,27 @@ use crate::error::TbxError;
 /// `SSL_CERT_FILE` / `SSL_CERT_DIR` の検査結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaEnvReport {
-    /// `SSL_CERT_FILE` の値（未設定または空なら `None`）。
     pub ssl_cert_file: Option<String>,
-    /// `SSL_CERT_DIR` の値（未設定または空なら `None`）。
     pub ssl_cert_dir: Option<String>,
     /// `SSL_CERT_FILE` から読み込めた PEM 証明書の件数。
     pub custom_cert_count: usize,
-    /// 設定されているのに読めない・壊れている等の問題があれば内容が入る。
+    /// 設定されているのに読めない・壊れている等の問題。
     pub error: Option<String>,
 }
 
 impl CaEnvReport {
-    /// 設定に異常がないか（未設定の場合も正常とみなす）。
+    /// 未設定も正常とみなす。
     pub fn is_ok(&self) -> bool {
         self.error.is_none()
     }
 }
 
-/// 共通の `reqwest::ClientBuilder` を返す。
-///
-/// OS ネイティブ CA + webpki 埋め込み CA に加え、`SSL_CERT_FILE` で指定された
-/// PEM バンドルがあればルート証明書へ追加する。
-/// `SSL_CERT_FILE` の読取に失敗した場合は警告ログを出し、残りの CA で続行する。
+/// `SSL_CERT_FILE` の読取に失敗しても警告ログを出して残りの CA で続行する。
 pub fn client_builder() -> Result<ClientBuilder, TbxError> {
     let cert_file = non_empty_env("SSL_CERT_FILE");
     client_builder_with_ca_file(cert_file.as_deref())
 }
 
-/// 指定パスの PEM バンドルを追加した `ClientBuilder` を返す。
 pub fn client_builder_with_ca_file(ca_file: Option<&str>) -> Result<ClientBuilder, TbxError> {
     let mut builder = reqwest::Client::builder();
     if let Some(path) = ca_file {
@@ -63,7 +50,6 @@ pub fn client_builder_with_ca_file(ca_file: Option<&str>) -> Result<ClientBuilde
     Ok(builder)
 }
 
-/// PEM バンドルファイルを読み込み、`Certificate` の一覧を返す。
 pub fn load_pem_certificates(path: &Path) -> Result<Vec<Certificate>, String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("{} を読めませんでした: {e}", path.display()))?;
@@ -78,14 +64,13 @@ pub fn load_pem_certificates(path: &Path) -> Result<Vec<Certificate>, String> {
     Ok(certs)
 }
 
-/// 現在の環境変数から CA 設定を検査する。
 pub fn inspect_ca_env() -> CaEnvReport {
     let cert_file = non_empty_env("SSL_CERT_FILE");
     let cert_dir = non_empty_env("SSL_CERT_DIR");
     inspect_ca_env_with(cert_file.as_deref(), cert_dir.as_deref())
 }
 
-/// パスを直接渡して CA 設定を検査する（テスト用）。
+/// テスト用。
 pub fn inspect_ca_env_with(cert_file: Option<&str>, cert_dir: Option<&str>) -> CaEnvReport {
     let mut custom_cert_count = 0usize;
     let mut errors: Vec<String> = Vec::new();
@@ -116,10 +101,7 @@ pub fn inspect_ca_env_with(cert_file: Option<&str>, cert_dir: Option<&str>) -> C
     }
 }
 
-/// プロキシ関連の環境変数を収集する（URL 内の認証情報はマスクする）。
-///
-/// Windows は環境変数名の大文字・小文字を区別しないため、同一キーの重複を防ぐ。
-/// Unix でも大文字版と小文字版が同じ値なら 1 回だけ出す。
+/// Windows は環境変数名の大文字・小文字を区別しないので、同一キーの重複を防ぐ。
 pub fn inspect_proxy_env() -> Vec<(String, String)> {
     const GROUPS: &[(&str, &str, bool)] = &[
         ("HTTPS_PROXY", "https_proxy", true),
@@ -157,10 +139,8 @@ pub fn inspect_proxy_env() -> Vec<(String, String)> {
     out
 }
 
-/// プロキシ URL 内の `user:pass@` 認証情報を `***@` に伏せる。
-///
-/// ログや診断出力に資格情報を残さないための単一境界。パスワード中に `@` や
-/// `:` が含まれていても、authority 内の最後の `@` より前をすべて伏せる。
+/// ログや診断出力に資格情報を残さないための単一境界。パスワードに `@` や `:` が入っていても、
+/// authority 内の最後の `@` より前をすべて伏せる。
 pub fn mask_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
     let (prefix, rest) = match trimmed.find("://") {

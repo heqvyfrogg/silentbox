@@ -11,7 +11,6 @@ fn load_session() -> Session {
     serde_json::from_str(&text).expect("session を読めません")
 }
 
-/// 1 接続で範囲を取り切る。`conn` 本を同時に走らせて合計スループットを測る。
 async fn measure(
     client: &reqwest::Client,
     dlink: &str,
@@ -70,7 +69,6 @@ async fn main() {
     let session = load_session();
     let api = ApiClient::new(session.clone()).expect("api");
 
-    // 大きめのファイルを探す（無ければ最大のものを使う）。
     let resp = api.list("/", 1, 1000, "size", true).await.expect("list");
     let target = resp
         .list
@@ -128,7 +126,6 @@ async fn main() {
         println!("conn={conn:>2}  {mbps:.2} MiB/s  対 1 接続比 {ratio:.2}x");
     }
 
-    // 追加: PCS ホスト経由の単発 GET も測る（www との差を見る）。
     match api.upload_host().await {
         Ok(host) => {
             let pcs_dlink = dlink.replace(

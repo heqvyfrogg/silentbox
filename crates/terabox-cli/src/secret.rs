@@ -1,26 +1,16 @@
-//! セッション実体の保存。
-//!
-//! 既定（`auto`）は OS の資格情報ストア（Windows は資格情報マネージャ、Linux は
-//! Secret Service、macOS は Keychain）を優先する。ヘッドレス Linux（D-Bus 不在）や
-//! musl ビルドなど資格情報ストアが使えない環境では、`tbx_home()/secrets/<name>.json`
-//! へ 0600 で自動フォールバックし、呼び出し元へその理由を返す。
-//!
-//! `--store keyring` を明示した場合はフォールバックせず失敗させる。
+//! セッション実体の保存。既定は OS 資格情報ストア、使えなければ 0600 ファイル。
+//! `--store keyring` を明示した場合はフォールバックしない。
 
 use std::path::{Path, PathBuf};
 
 use terabox_core::Session;
 
-/// 資格情報ストアのサービス名。
 #[allow(dead_code)]
 const SERVICE: &str = "tbx.terabox";
 
-/// 旧版が使っていたアカウント名。移行でだけ読む。
 const LEGACY_ACCOUNT: &str = "session";
 
-/// このビルドが資格情報ストアを持っているか。
-///
-/// musl では D-Bus の静的リンクが現実的でないため積んでいない。
+/// musl では D-Bus を静的リンクできないため、このビルドは資格情報ストアを含まない。
 #[allow(dead_code)]
 pub const HAS_KEYRING: bool =
     cfg!(any(target_os = "windows", target_os = "macos", target_env = "gnu"));
@@ -28,11 +18,8 @@ pub const HAS_KEYRING: bool =
 /// 保存先の希望（CLI `--store` / `TBX_STORE`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorePreference {
-    /// 利用可能なら OS 資格情報ストア、使えなければ file（0600）へ自動フォールバック。
     Auto,
-    /// OS 資格情報ストアを強制（使えなければエラー）。
     Keyring,
-    /// ファイル保存（0600）を強制。
     File,
 }
 
@@ -53,9 +40,7 @@ impl StorePreference {
 /// 実際に使われる保存先の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreKind {
-    /// OS の資格情報ストア。
     Keyring,
-    /// `tbx_home()/secrets/<name>.json`（0600）。
     File,
 }
 

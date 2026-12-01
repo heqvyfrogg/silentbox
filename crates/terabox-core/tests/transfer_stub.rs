@@ -1,11 +1,6 @@
-//! 転送エンジンの統合試験（ローカルに立てた範囲対応スタブ HTTP サーバを使う）。
+//! 転送エンジンの統合試験。ローカルに立てた範囲対応スタブ HTTP サーバを使い、実ネットワークと実アカウントは使わない。
 //!
-//! 実ネットワークや実アカウントは使わない。ここで確かめるのは:
-//! - 分割ダウンロードが全バイトを過不足なく書けること
-//! - 途中で切れたあと、再実行で続きから再開できること（レジューム）
-//! - サーバが範囲を無視した場合でも要求範囲に切り詰めること（`read_range`）
-//!
-//! スタブは「テスト用の合成物」であり、TeraBox の実応答を模したものではない。
+//! 確かめるのは分割ダウンロードの過不足なさ、中断後のレジューム、範囲を無視するサーバへの切り詰め（`read_range`）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -18,8 +13,7 @@ use tokio::net::TcpListener;
 
 /// `Range` 付き GET に応答する最小サーバ。
 ///
-/// - 1 回目の接続では前半だけ送って切断する（中断の再現）。
-/// - 以降は要求された範囲を正しく返す。
+/// 1 回目の接続では前半だけ送って切断する（中断の再現）。以降は要求された範囲を正しく返す。
 async fn spawn_stub(payload: Vec<u8>, cut_first: bool) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -175,7 +169,7 @@ async fn interrupted_download_resumes_from_ledger() {
     println!("1 回目で書けたバイト数: {after_first}");
     assert!(after_first > 0, "1 回目で 1 バイトも書けていません");
 
-    // 2 回目は続きから。スタブは今回から正しく返す。
+    // 2 回目は続きから（スタブは今回から正しく返す）。
     let outcome = downloader
         .download(&url, &req, &mut ledger, |_| {})
         .await

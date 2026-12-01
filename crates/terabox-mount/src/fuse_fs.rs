@@ -1,14 +1,5 @@
-//! FUSE バックエンド（Linux / macOS）。
-//!
-//! `fuser` は純 Rust 実装で、ビルド時に libfuse を要求しない。実行時に
-//! `/dev/fuse` とカーネルの FUSE 対応が必要。
-//!
-//! ## 設計
-//! - FUSE は inode 番号で喋るが `RemoteFs` はパスで喋る。両者を表で結ぶ。
-//! - 書き込みは全体置換しか API が無いため、開いたハンドルごとにバッファへ
-//!   溜め、`flush` / `release` で 1 回だけ送る。失敗はその 2 つから返す
-//!   （黙って成功を装わない）。
-//! - `statfs` はサーバの実値。取れなければ 0（推測値を出さない）。
+//! FUSE バックエンド（Linux / macOS）。純 Rust の `fuser` を使う。
+//! inode とパスを対応付け、書き込みは `flush` / `release` で送る。
 
 #![cfg(all(unix, feature = "fuse-backend"))]
 
@@ -26,12 +17,11 @@ use fuser::{
 use terabox_core::vfs::{base_name, normalize_path, parent_path, RemoteFs, RemoteMeta};
 
 
-/// 属性のキャッシュ有効期間。短くしておく（サーバが真実）。
+/// 属性のキャッシュ有効期間。
 const TTL: Duration = Duration::from_secs(1);
 
 /// 1 つの開いたファイル。
 struct OpenFile {
-    /// この ハンドルが指すパス。
     path: String,
     /// 未送信の内容。`None` は未変更。
     pending: Option<Vec<u8>>,
@@ -134,7 +124,6 @@ pub struct TeraBoxFuse {
 }
 
 impl TeraBoxFuse {
-    /// 新しいファイルシステムを作る。
     pub fn new(fs: Arc<dyn RemoteFs + Send + Sync>) -> Self {
         Self {
             fs,
@@ -412,8 +401,7 @@ impl Filesystem for TeraBoxFuse {
         };
         let path = Self::join(&dir, name);
 
-        // 空のファイルは送らない。内容は `flush` / `release` で 1 回だけ送る。
-        // ここで 0 バイトを送ると、サーバに空ファイルが増える（実測で発生）。
+        // 空ファイルは送らない。ここで 0 バイトを送るとサーバに空ファイルが増える。
         let (ino, handle) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let ino = state.ino_for(&path);
@@ -449,7 +437,7 @@ impl Filesystem for TeraBoxFuse {
             return;
         };
 
-        // 未送信の内容があればそちらを優先する（書いた直後の read）。
+        // 未送信の内容を優先する（書いた直後の read）。
         let pending = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state
@@ -540,8 +528,7 @@ impl Filesystem for TeraBoxFuse {
         _flush: bool,
         reply: ReplyEmpty,
     ) {
-        // `release` は失敗を返せる。ここでも送らないと、`flush` を経ない
-        // 書き込みが黙って消える。
+        // `release` でも送らないと、`flush` を経ない書き込みが黙って消える。
         let result = self.persist(fh.0);
         self.state
             .lock()
@@ -648,19 +635,13 @@ pub async fn mount(
         );
     }
 
-    // `Config` は non_exhaustive なので構造体リテラルで組み立てられない。
-    // 既定を作ってから項目を差し替える。
-    //
-    // `AutoUnmount` は `acl != Owner`（AllowOther / AllowRoot）を要求する。
-    // 実測: Owner のまま付けると `auto_unmount requires acl != Owner` で
-    // マウントが失敗する。他の利用者へ見せる必要は無いので付けない。
+    // `AutoUnmount` は acl != Owner を要求するため付けない（付けるとマウント失敗）。
     let mut config = Config::default();
     config.mount_options = vec![
         MountOption::FSName("silentbox".to_string()),
         MountOption::DefaultPermissions,
     ];
-    // fuser の既定は 1 スレッド。読み出しは HTTP 待ちが支配的なので、
-    // 並列度を上げる。Linux では clone_fd で各スレッドに専用 fd を割り当てる。
+    // fuser の既定は 1 スレッド。読み出しは HTTP 待ちが支配的なので増やす。
     config.n_threads = Some(threads.max(1));
     #[cfg(target_os = "linux")]
     {

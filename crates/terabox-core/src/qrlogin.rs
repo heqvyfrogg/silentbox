@@ -1,30 +1,4 @@
-//! 純 HTTP の QR ログイン（Chrome を使わない経路）。
-//!
-//! ## 実測の根拠（2026-11-30、ブラウザを使う経路と独立に実測して確定）
-//!
-//! 1. `GET https://www.terabox.com/login` は 200 の HTML を返し、`Set-Cookie` で
-//!    `browserid`（実測 60 文字）と `csrfToken` を設定する。HTML には
-//!    `"pcftoken":"<32桁hex>"` と `"jsToken":"function%20fn%28...` が埋め込まれる。
-//! 2. `POST /passport/qrcode/get` に `client/pass_version/lang/clientfrom` と
-//!    `pcftoken` / `browserid` を送ると `code:0` と `data{qrcode,seq,uuid}` が返る。
-//!    実測で確定した必須は `browserid` と `pcftoken` の 2 つだけ。`jsToken` と
-//!    `dp-logid` はクエリから外しても `code:0`。Cookie も付けずに成功した。
-//! 3. `POST /passport/qrcode/login` は同じ body に `uuid` / `seq` / `step` を足す形。
-//!    サーバは約 25 秒応答をホールドする（実測 25084ms / 25092ms）。
-//!    未スキャンは `code:39`、スキャン済みは `code:0, step:0`、
-//!    成功は `code:0, step:1`（`ndus` と `userid` は応答 JSON のトップレベル）、
-//!    BAN は `code:61`。
-//!
-//! ## 未検証
-//! - サーバが `seq` の連番を検証しているか（+1 で送る以外は実測していない）。
-//! - 25 秒ホールドの上限（45 秒より長いホールドが起きるか）。
-//! - `step` の意味の確度（0=スキャン済み / 1=成功 以外の段階があるか）。
-//! - `step` / `uname` / `avatar_url` の階層（実測ではトップレベル。`data` 配下も
-//!   許容するが、これは推測ではなく同一キーの別階層探索に留める）。
-//! - 41 モジュールの導出（`pitch` を画像から測る実装なので他バージョンでも原理上
-//!   成立するが、version 1〜5 の実 QR では未確認）。
-//!
-//! 秘密情報（`ndus`）は `Debug` とエラー文言に出さない。
+//! 純 HTTP の QR ログイン（ブラウザを使わない経路）。`ndus` は `Debug` とエラー文言に出さない。
 
 use std::fmt;
 use std::io::Cursor;
@@ -41,16 +15,14 @@ use crate::{APP_ID_WEB, DEFAULT_UA};
 /// ログインページ。`pcftoken` と `browserid` の取得元。
 pub const LOGIN_PAGE: &str = "https://www.terabox.com/login";
 
-/// QR 発行エンドポイント。
 pub const QR_CREATE_PATH: &str = "/passport/qrcode/get";
 
-/// QR ポーリングエンドポイント。
 pub const QR_POLL_PATH: &str = "/passport/qrcode/login";
 
-/// ホストには `Referer` と `Origin` を要求される（実測で欠けると失敗する）。
+/// `Referer` と `Origin` が無いと失敗する。
 const TERABOX_ORIGIN: &str = "https://www.terabox.com";
 
-/// QR 応答を待つ上限。サーバは約 25 秒ホールドするので 45 秒以上必要。
+/// QR 応答はサーバが約 25 秒ホールドするので、45 秒以上必要。
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 端末描画で周囲に付ける静穏帯（モジュール数）。
@@ -58,8 +30,7 @@ const QUIET_MODULES: usize = 4;
 
 /// QR ログインのセッション。
 ///
-/// ログインページで得た `pcftoken` / `browserid` と、発行済み QR の `uuid` /
-/// `seq` を保持する。`poll()` は `seq` を 1 つ進めてから送る。
+/// `poll()` は `seq` を 1 つ進めてから送る。
 pub struct QrLogin {
     http: Client,
     pcftoken: String,
@@ -70,8 +41,6 @@ pub struct QrLogin {
 
 impl fmt::Debug for QrLogin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `browserid` は端末識別子、`uuid` はログイン中の QR の鍵。
-        // どちらも値は出さず、長さだけを示す。
         f.debug_struct("QrLogin")
             .field(
                 "pcftoken",
@@ -91,9 +60,8 @@ impl fmt::Debug for QrLogin {
 pub struct QrTicket {
     /// `data:image/png;base64,...` の生文字列。端末描画は [`render_data_uri`]。
     pub image_data_uri: String,
-    /// ポーリングで使う QR の識別子。
     pub uuid: String,
-    /// 発行時の `seq`。最初のポーリングでは +1 して送る。
+    /// 最初のポーリングでは +1 して送る。
     pub seq: i64,
 }
 
@@ -110,9 +78,7 @@ impl fmt::Debug for QrTicket {
     }
 }
 
-/// 1 回のポーリング結果。
-///
-/// `Debug` は `ndus` を伏せる（`{:?}` をログへ流しても秘密が漏れない）。
+/// 1 回のポーリング結果。`Debug` は `ndus` を伏せる。
 pub enum PollOutcome {
     /// 未スキャン（`code:39`）。継続してよい。
     Waiting,
@@ -128,7 +94,6 @@ pub enum PollOutcome {
     },
     /// BAN（`code:61`）。
     Banned { message: String },
-    /// 上記以外の失敗。
     Failed { code: i64, message: String },
 }
 
@@ -160,10 +125,9 @@ impl fmt::Debug for PollOutcome {
 }
 
 impl QrLogin {
-    /// ログインページを読み、QR を 1 枚発行する。
+    /// ログインページを読み、QR を 1 枚発行する（実ネットワークへ出る）。
     ///
-    /// 実ネットワークへ出る。`browserid` が `Set-Cookie` から取れない場合と
-    /// `pcftoken` が HTML から取れない場合は、推測で埋めずにエラーを返す。
+    /// `browserid` や `pcftoken` が取れないときは推測で埋めずにエラーを返す。
     pub async fn start() -> Result<(QrLogin, QrTicket), TbxError> {
         let http = build_client()?;
 
@@ -211,13 +175,11 @@ impl QrLogin {
         poll_outcome(&value)
     }
 
-    /// `seq` を 1 つ進め、送信用の値を返す。
     fn bump_seq(&mut self) -> i64 {
         self.seq += 1;
         self.seq
     }
 
-    /// 発行時の body。実測で確定した必須項目だけを載せる。
     fn base_body(&self) -> String {
         form_body(&[
             ("client", "web"),
@@ -229,7 +191,7 @@ impl QrLogin {
         ])
     }
 
-    /// ポーリング用の body。実測どおり `browserid` は末尾にもう一度入る。
+    /// ポーリング用の body。`browserid` は末尾にもう一度入る。
     fn poll_body(&self, seq: i64) -> String {
         let mut body = self.base_body();
         body.push_str(&format!(
@@ -244,16 +206,13 @@ impl QrLogin {
 
 /// PNG data URI を端末向けの文字列へ変換する（純関数）。
 ///
-/// 画像からモジュール数と格子を導出し、Unicode 半ブロック `▀` で描く。
-/// 前景=黒・背景=白を ANSI で明示するので、暗い配色の端末でも反転しない。
+/// 画像から格子を導出し、`▀` で描く。前景=黒・背景=白を ANSI で明示するので暗い配色の端末でも反転しない。
 pub fn render_data_uri(data_uri: &str) -> Result<String, TbxError> {
     let bytes = decode_data_uri(data_uri)?;
     let (width, height, luminance) = decode_png_luminance(&bytes)?;
     let grid = derive_grid(width, height, &luminance)?;
     Ok(render_grid(&grid))
 }
-
-// ---- HTTP ----
 
 fn build_client() -> Result<Client, TbxError> {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -326,13 +285,9 @@ fn head(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
-// ---- 応答の解釈（純関数）----
-
 /// ログインページ HTML から `pcftoken` を取り出す。
 ///
-/// 正規表現クレートは core に無いので素朴な探索で行う。`"pcftoken":"値"` と
-/// `"pcftoken" : "値"` の両方を許容し、引用符で囲まれていない出現
-/// （例: `pcftokenUrl` や JS の変数参照）は次へ進む。
+/// 正規表現クレートが無いので素朴に探索し、引用符で囲まれていない出現（`pcftokenUrl` など）は飛ばす。
 fn parse_pcftoken(html: &str) -> Option<String> {
     const NEEDLE: &str = "pcftoken";
     let mut from = 0usize;
@@ -368,10 +323,9 @@ fn pcftoken_or_err(html: &str) -> Result<String, TbxError> {
     parse_pcftoken(html).ok_or(TbxError::BootstrapFieldMissing { field: "pcftoken" })
 }
 
-/// `Set-Cookie` 文字列群から指定名の Cookie 値を取り出す。
+/// `Set-Cookie` 文字列群から指定名の Cookie 値を取り出す（先頭の `name=value` だけを見る）。
 ///
-/// 各ヘッダの先頭 `name=value` だけを見る。属性（`Path` / `Domain` 等）は無視し、
-/// 名前は大文字小文字を区別する（HTTP の Cookie 名は区別される）。
+/// HTTP の Cookie 名は大文字小文字を区別する。
 fn cookie_value(set_cookies: &[String], name: &str) -> Option<String> {
     for header in set_cookies {
         for part in header.split(';') {
@@ -439,7 +393,7 @@ fn parse_ticket(value: &Value) -> Result<QrTicket, TbxError> {
 
 /// ポーリング応答を `PollOutcome` へ写像する。
 ///
-/// 未知の `code` / `step` は既知の段階へ丸めず、`Failed` かエラーにする。
+/// 未知の `code` / `step` は既知の段階へ丸めない。
 fn poll_outcome(value: &Value) -> Result<PollOutcome, TbxError> {
     let code = value.get("code").and_then(Value::as_i64).ok_or_else(|| {
         TbxError::Other(
@@ -493,10 +447,7 @@ fn poll_outcome(value: &Value) -> Result<PollOutcome, TbxError> {
     }
 }
 
-/// トップレベル優先でキーを探し、無ければ `data` 配下を見る。
-///
-/// 実測では `ndus` / `step` / `uname` はトップレベルにある。階層の揺れに備えて
-/// 同じキーを `data` でも探すだけで、値の推測や補完はしない。
+/// トップレベル優先でキーを探し、無ければ `data` 配下を見る（値の推測・補完はしない）。
 fn lookup<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value
         .get(key)
@@ -527,8 +478,6 @@ fn request_id(value: &Value) -> Option<String> {
         .or_else(|| value.get("request_id"))
         .and_then(scalar_string)
 }
-
-// ---- 画像の格子化（純関数）----
 
 /// `data:image/png;base64,...` を PNG バイト列にする。
 fn decode_data_uri(data_uri: &str) -> Result<Vec<u8>, TbxError> {
@@ -646,7 +595,6 @@ fn decode_png_luminance(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), TbxErro
 struct Grid {
     /// 1 辺のモジュール数（正方形でない画像はエラーにする）。
     modules: usize,
-    /// `dark[j * modules + i]`。左上が (0, 0)。
     dark: Vec<bool>,
 }
 
@@ -661,9 +609,7 @@ impl fmt::Debug for Grid {
     }
 }
 
-/// 輝度から暗点の外接矩形・モジュール幅・格子を導出する。
-///
-/// 数値は画像から測る。430px / 41 モジュールのような実測値を焼き込まない。
+/// 輝度から暗点の外接矩形・モジュール幅・格子を導出する（画像の実寸から測り、定数は焼き込まない）。
 fn derive_grid(width: usize, height: usize, luminance: &[u8]) -> Result<Grid, TbxError> {
     if luminance.len() != width * height {
         return Err(TbxError::Other(
@@ -690,8 +636,7 @@ fn derive_grid(width: usize, height: usize, luminance: &[u8]) -> Result<Grid, Tb
         ));
     }
 
-    // 外接矩形の左上から右へ走査し、最初の暗連続長を測る。
-    // 左上の位置検出パターンは 7 モジュール幅なので、これがモジュール幅の 7 倍。
+    // 左上の位置検出パターンは 7 モジュール幅なので、暗連続長 / 7 がモジュール幅。
     let mut run = 0usize;
     for x in x0..=x1 {
         if dark[y0 * width + x] {
@@ -750,8 +695,7 @@ fn derive_grid(width: usize, height: usize, luminance: &[u8]) -> Result<Grid, Tb
 
 /// 格子を `▀`（Unicode 半ブロック）で描く。
 ///
-/// 1 行で縦 2 モジュール分。前景=黒・背景=白を ANSI で明示するので、端末が
-/// 暗い配色でも QR が反転しない。周囲に 4 モジュール分の白い静穏帯を付ける。
+/// 1 行で縦 2 モジュール。前景=黒・背景=白を ANSI で明示するので暗い配色の端末でも反転しない。
 fn render_grid(grid: &Grid) -> String {
     const BLACK_FG: u8 = 30;
     const WHITE_FG: u8 = 37;
@@ -774,7 +718,6 @@ fn render_grid(grid: &Grid) -> String {
     for row in 0..modules.div_ceil(2) {
         let top = row * 2;
         let bottom = top + 1;
-        // 行頭は「背景=白・前景=黒」から始める。
         let mut line = format!("\x1b[{WHITE_BG}m\x1b[{BLACK_FG}m");
         line.push_str(&" ".repeat(QUIET_MODULES));
         let mut fg = BLACK_FG;
@@ -844,7 +787,6 @@ mod tests {
 
     #[test]
     fn rejects_unquoted_pcftoken_occurrence() {
-        // 引用符で囲まれていない出現は値として採用しない。
         assert!(parse_pcftoken("var x = pcftoken; // ただの参照").is_none());
     }
 
@@ -998,12 +940,9 @@ mod tests {
         assert!(body.contains("uuid=synthetic-uuid"));
         assert!(body.contains("seq=8"));
         assert!(body.contains("step=0"));
-        // 実測どおり末尾にも browserid が入る。
         assert_eq!(body.matches("browserid=").count(), 2);
         assert!(body.contains("pcftoken=0123456789abcdef0123456789abcdef"));
     }
-
-    // ---- 描画のテスト（合成 PNG。実 QR のコピーではない）----
 
     /// 21×21 相当（位置検出パターン + タイミングパターン）の暗点行列を作る。
     fn synthetic_matrix(modules: usize) -> Vec<bool> {
@@ -1122,8 +1061,7 @@ mod tests {
 
     #[test]
     fn derives_real_qr_geometry_without_baked_constants() {
-        // 実測の 430px / 静穏帯 10px / 41 モジュールと同じ幾何を合成で再現する。
-        // このテストは「数値を焼き込んでいない」ことの確認であって、実 QR ではない。
+        // 実測と同じ幾何を合成で再現し、数値を焼き込んでいないことを確かめる。
         let (width, height, luminance) = synthetic_luminance(41, 10, 10);
         assert_eq!((width, height), (430, 430));
         let grid = derive_grid(width, height, &luminance).expect("格子");
@@ -1159,8 +1097,7 @@ mod tests {
         }
     }
 
-    /// 目視確認用。`cargo test -p terabox-core --lib qrlogin -- --ignored --nocapture`。
-    /// 合成 21 モジュールの格子を実際に端末向け文字列へ描いて出力する。
+    /// 目視確認用（`--ignored --nocapture`）。
     #[test]
     #[ignore = "目視確認用（--ignored --nocapture で実行）"]
     fn print_rendered_qr_for_eyeball_check() {
@@ -1181,7 +1118,6 @@ mod tests {
         let size = 100usize;
         let mut luminance = vec![255u8; size * size];
         for y in 0..40 {
-            // 1 行目だけ 5px の暗連続。位置検出パターン 7 モジュール分に足りない。
             for x in 0..40 {
                 luminance[y * size + x] = 0;
             }
@@ -1212,7 +1148,6 @@ mod tests {
 
     #[test]
     fn rejects_blank_image_without_guessing() {
-        // 全白 8×8 の合成 PNG（暗点ゼロ）。
         let width = 8u32;
         let mut out = Vec::new();
         {

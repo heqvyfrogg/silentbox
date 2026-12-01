@@ -1,13 +1,5 @@
-//! rclone 互換の検証用。暗号化・復号をコマンドで行い、rclone とファイルを
-//! 受け渡して突き合わせる。
-//!
-//! 使い方:
-//!   crypt_check encrypt <パスワード> <salt|-> <平文> <出力>
-//!   crypt_check decrypt <パスワード> <salt|-> <暗号文> <出力>
-//!   crypt_check name-enc <パスワード> <salt|-> <平文セグメント>
-//!   crypt_check name-dec <パスワード> <salt|-> <暗号セグメント>
-//!   crypt_check path-enc <パスワード> <salt|-> <平文パス>
-//!   crypt_check path-dec <パスワード> <salt|-> <暗号パス>
+//! rclone 互換の暗号化・復号を突き合わせる検証用。
+//! 例: `crypt_check encrypt <password> <salt|-> <in> <out>`
 
 use terabox_core::crypt::{Cipher, CryptConfig};
 

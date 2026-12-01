@@ -1,14 +1,5 @@
 //! 暗号化された VFS。`RemoteFs` を包み、パスと内容を透過的に暗号化する。
-//!
-//! 上位（WinFsp / FUSE / WebDAV）は平文のパスと平文の内容だけを見る。
-//! 下位（TeraBox）は暗号化された名前と暗号文だけを見る。この層が両者の
-//! 変換を担う。
-//!
-//! ## 一覧の扱い
-//! 親の一覧には暗号化された名前が並ぶ。復号できない名前（平文のまま置かれた
-//! ファイルや、別の鍵で作られたもの）は**一覧から落とす**。落とさずに出すと、
-//! 平文の名前がそのまま見えて「暗号化されている」という前提が崩れる。
-//! 落とした件数は stderr に 1 行だけ出す（黙って消さない）。
+//! 復号できない名前は一覧から落とす（平文の名前を露出させない）。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -19,16 +10,13 @@ use terabox_core::models::FsEntry;
 use terabox_core::vfs::{normalize_path, parent_path, RemoteFs, RemoteMeta};
 use terabox_core::TbxError;
 
-/// 暗号ヘッダのキャッシュ有効期間。
-///
-/// ヘッダは magic と nonce（32 バイト）で、ファイル作成時に決まり以後変わらない。
-/// 読み出しのたびに 32 バイトを取りに行くと HTTP の往復が 1 回増える。
+/// 暗号ヘッダのキャッシュ有効期間。ヘッダは作成後不変。
 const HEADER_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// 平文パスごとの暗号ヘッダ。
 struct HeaderEntry {
     header: Vec<u8>,
-    /// キャッシュした時点の暗号文サイズ。サイズが変われば作り直しとみなす。
+    /// キャッシュした時点の暗号文サイズ。変われば作り直しとみなす。
     sealed_size: u64,
     fetched: Instant,
 }
@@ -42,7 +30,7 @@ pub struct CryptFs {
 }
 
 impl CryptFs {
-    /// 包む。
+    /// 既存の `RemoteFs` を包む。
     pub fn new(inner: Arc<dyn RemoteFs + Send + Sync>, cipher: Cipher) -> Self {
         Self {
             inner,
@@ -52,9 +40,7 @@ impl CryptFs {
     }
 
     /// 暗号ヘッダを取得する（キャッシュ経由）。
-    ///
-    /// `inner_size` は暗号文全体のサイズ。ファイルが作り直されるとサイズが
-    /// 変わるので、それを見てキャッシュを捨てる。
+    /// `inner_size` が変わるとキャッシュを捨てる。
     async fn header_for(
         &self,
         remote: &str,
@@ -160,7 +146,6 @@ impl RemoteFs for CryptFs {
 
     async fn metadata(&self, path: &str) -> Result<Option<RemoteMeta>, TbxError> {
         // ファイルかディレクトリか分からないので、両方の名前で照会する。
-        // ファイル名 → ディレクトリ名の順に試す（実体は片方しか存在しない）。
         for is_dir in [false, true] {
             let remote = self.to_remote(path, is_dir);
             if let Some(meta) = self.inner.metadata(&remote).await? {
@@ -187,13 +172,10 @@ impl RemoteFs for CryptFs {
         }
         let remote = self.to_remote(path, false);
 
-        // 暗号文のサイズは内側のメタ情報から取る（ヘッダキャッシュの判定に使う）。
-        // ファイルが作り直されるとサイズが変わるので、それを見て捨てる。
+        // 暗号文のサイズは内側のメタ情報から取る（ヘッダキャッシュの判定用）。
         let inner_size = self.inner.metadata(&remote).await?.map(|m| m.size).unwrap_or(0);
 
-        // ヘッダ（magic + nonce、32 バイト）は 1 回だけ取ってキャッシュする。
-        // ファイル作成時に決まり以後変わらないため、読み出しのたびに取りに
-        // 行くと HTTP の往復が 1 回増えるだけになる。
+        // ヘッダは 1 回だけ取ってキャッシュする（ファイル作成後は不変）。
         let mut header = self.header_for(&remote, path, inner_size).await?;
 
         let (start, end) = self.cipher.range_plan(offset, length);
@@ -206,9 +188,7 @@ impl RemoteFs for CryptFs {
         {
             Ok(data) => Ok(data),
             Err(first_error) => {
-                // ヘッダが古い（ファイルが作り直された）可能性がある。キャッシュを
-                // 捨てて取り直し、もう一度だけ試す。それでも失敗したら元のエラーを
-                // 返す（無限ループにしない）。
+                // ヘッダが古い可能性がある。1 回だけ取り直して再試行する。
                 self.forget_header(path);
                 header = self
                     .inner

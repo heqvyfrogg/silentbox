@@ -1,30 +1,4 @@
-//! TeraBox の HTTP API クライアント。
-//!
-//! ## 使うエンドポイントの根拠
-//! すべて実応答で存在と形を確認したもの。未確定の項目は実装しない。
-//!
-//! | 用途 | パス |
-//! |---|---|
-//! | 一覧 | `/api/list` |
-//! | メタ | `/api/filemetas` |
-//! | 容量 | `/api/quota` |
-//! | ユーザー | `/api/user/getinfo` |
-//! | 共有情報 | `/api/shorturlinfo` |
-//! | 共有一覧 | `/share/list` |
-//! | 共有保存 | `/share/transfer` |
-//! | DL リンク | `/rest/2.0/pcs/file?method=download` |
-//! | UL 受付 | `/precreate` 系（`/api/precreate`）|
-//! | UL 分割 | `/rest/2.0/pcs/superfile2?method=upload` |
-//! | ゴミ箱 | `/api/recycle/{list,restore,delete,clear}` |
-//!
-//! ## 共通パラメータ
-//! `app_id=250528&web=1&channel=dubox&clienttype=0&jsToken=<token>` と
-//! Cookie `ndus=<...>; PANWEB=1`。UA は dlink 取得と実 DL で一致させる。
-//!
-//! ## 未検証の範囲
-//! 認証済みでの実応答は初回ログイン後に確定させる。レスポンスのフィールド名は
-//! 実測ではなく APK 内のモデル定義（`PreCreateDataBean`, `QuotaInfo` 等）と
-//! 既知の Web API 仕様に基づく。値が無い場合は `None` を返し、推測で埋めない。
+//! TeraBox の HTTP API クライアント。実応答で確認できた範囲だけを実装する。
 
 use std::sync::Arc;
 
@@ -43,22 +17,17 @@ use crate::{APP_ID_WEB, PANWEB};
 /// API の基底 URL。
 pub const BASE: &str = "https://www.terabox.com";
 
-/// API クライアント。
-///
-/// セッションは `Mutex` で保持し、`jsToken` の再取得を 1 箇所に閉じ込める。
+/// API クライアント。セッションを 1 箇所で保持し、`jsToken` の再取得を閉じ込める。
 #[derive(Clone)]
 pub struct ApiClient {
     http: Client,
     session: Arc<Mutex<Session>>,
     base: String,
-    /// jsToken 再取得の同時実行を防ぐ。
     refresh_lock: Arc<Mutex<()>>,
-    /// アップロード先 PCS ホストのキャッシュ（ホスト名と取得時刻）。
     upload_host_cache: Arc<Mutex<Option<(String, std::time::Instant)>>>,
 }
 
 impl ApiClient {
-    /// セッションからクライアントを作る。
     pub fn new(session: Session) -> Result<Self, TbxError> {
         Self::with_base(session, BASE)
     }
@@ -94,7 +63,6 @@ impl ApiClient {
         self.session.lock().await.clone()
     }
 
-    /// セッションを差し替える（再ログイン後）。
     pub async fn set_session(&self, session: Session) {
         *self.session.lock().await = session;
     }
@@ -103,7 +71,6 @@ impl ApiClient {
         format!("ndus={}; PANWEB={}", session.ndus, PANWEB)
     }
 
-    /// 共通クエリを組み立てる。
     fn common_params(session: &Session) -> Vec<(&'static str, String)> {
         vec![
             ("app_id", APP_ID_WEB.to_string()),
@@ -190,7 +157,6 @@ impl ApiClient {
                 head(&body, 200)
             ))
         })?;
-        // errno が 0 以外なら業務エラーとして返す。
         if let Some(errno) = value.get("errno").and_then(|v| v.as_i64()) {
             if errno != 0 {
                 return Err(TbxError::Api(ApiError {
@@ -207,8 +173,6 @@ impl ApiClient {
         }
         serde_json::from_value(value).map_err(TbxError::from)
     }
-
-    // ---- 読み取り系 ----
 
     /// ディレクトリ一覧。`dir` は `/` 始まりの絶対パス。
     pub async fn list(
@@ -262,9 +226,7 @@ impl ApiClient {
             ("checkfree".to_string(), "1".to_string()),
         ];
         let value: Value = self.get_json("/api/quota", params).await?;
-        // 何が返っているかを `--verbose` で追えるようにする（キー名だけ）。
-        // VIP 状態が取れない原因を調べるのに、生の形が要る（実測では
-        // `/api/user/getinfo` が `errno 2` を返し、quota 側にも VIP 情報が無い）。
+        // 原因を追えるよう、応答のキー名だけ DEBUG で出す。
         if tracing::enabled!(tracing::Level::DEBUG) {
             let keys: Vec<String> = value
                 .as_object()
@@ -331,10 +293,7 @@ impl ApiClient {
             }
         }
 
-        // 同じ項目について「取得に失敗しました」と「値を返していません」の
-        // 2 行が並ぶと、別々の問題のように見える（実測: `tbx whoami` で
-        // VIP 状態が 2 行出ていた）。取得自体が失敗した場合は後段の
-        // 「値を返していません」を重ねない。
+        // 取得自体が失敗したときに「サーバが値を返していません」を重ねない。
         if info.is_vip.is_none()
             && !info
                 .unavailable
@@ -356,7 +315,7 @@ impl ApiClient {
     /// `/api/user/getinfo` の生 JSON。フィールド名が環境で揺れるため `Value` で受ける。
     pub async fn user_info(&self) -> Result<Value, TbxError> {
         let value: Value = self.get_json("/api/user/getinfo", Vec::new()).await?;
-        // `records[0]` に実体が入る形と、素直に生える形の両方を見る。
+        // 実体は `records[0]` に入ることもある。
         if let Some(records) = value.get("records").and_then(|v| v.as_array()) {
             if let Some(first) = records.first() {
                 return Ok(first.clone());
@@ -367,17 +326,13 @@ impl ApiClient {
 
     /// パスが指す項目を返す（見つからなければ `None`）。
     ///
-    /// `list` は「存在しないパス」でも空配列を返すことがあるため、一覧が
-    /// 取れただけでは存在を判定できない。親を一覧して名前に一致する項目を
-    /// 探し、`isdir` も同時に返す（移動先がフォルダかファイルかの判定に使う）。
+    /// `list` は存在しないパスでも空配列を返すので、親を一覧して名前で探す。
     pub async fn entry_kind(
         &self,
         path: &str,
     ) -> Result<Option<crate::models::FsEntry>, TbxError> {
         let normalized = crate::vfs::normalize_path(path);
         if normalized == "/" {
-            // ルートは常にディレクトリ。
-            // `FsEntry` は `Default` を実装していないため、値は手で組む。
             return Ok(Some(crate::models::FsEntry {
                 fs_id: String::new(),
                 server_filename: "/".to_string(),
@@ -576,10 +531,7 @@ impl ApiClient {
         Ok(serde_json::from_value(list).unwrap_or_default())
     }
 
-    /// ゴミ箱から復元する。
-    ///
-    /// `fidlist` は **数値の配列**（`[123]`）で送る。文字列の配列
-    /// （`["123"]`）では `errno 2`（param err）になる（実測）。
+    /// ゴミ箱から復元する。`fidlist` は数値の配列で送る（文字列だと `errno 2`）。
     pub async fn recycle_restore(&self, fs_ids: &[String]) -> Result<Value, TbxError> {
         let form = vec![(
             "fidlist".to_string(),
@@ -589,9 +541,7 @@ impl ApiClient {
             .await
     }
 
-    /// ゴミ箱から完全削除する。
-    ///
-    /// こちらも `fidlist` は数値の配列。
+    /// ゴミ箱から完全削除する（`fidlist` は数値の配列）。
     pub async fn recycle_delete(&self, fs_ids: &[String]) -> Result<Value, TbxError> {
         let form = vec![(
             "fidlist".to_string(),
@@ -636,14 +586,9 @@ impl ApiClient {
         self.post_form_json("/api/create", params, Vec::new()).await
     }
 
-    /// 名前変更（フォルダも可）。Issue #2 の実測に基づく形。
+    /// 名前変更（フォルダも可）。
     ///
-    /// form: `filelist=[{"path":"/a/old","newname":"new"}]`
-    /// query: `async=2`、`onnest=fail`
-    ///
-    /// 以前の形（`filelist=["/a/old"]` + `newname=new`）は、どの組み合わせでも
-    /// `errno 2`（param err）になった。`filelist` の要素をオブジェクトにし、
-    /// 名前をその中へ入れるのが正しい。
+    /// `filelist` の要素はオブジェクトで、`newname` をその中へ入れる（配列 + トップレベルの `newname` は `errno 2`）。
     pub async fn rename_entry(&self, from: &str, new_name: &str) -> Result<Value, TbxError> {
         let form = vec![("filelist".to_string(), rename_filelist(from, new_name))];
         let params = rename_params();
@@ -651,9 +596,7 @@ impl ApiClient {
             .await
     }
 
-    /// 移動（別フォルダへ）。`dest` は移動先のディレクトリ。
-    ///
-    /// form: `filelist=[{"path":"/a/x","dest":"/b","newname":"x"}]`
+    /// 移動（別フォルダへ）。`dest_dir` は移動先のディレクトリ。
     pub async fn move_entry(
         &self,
         from: &str,
@@ -669,10 +612,7 @@ impl ApiClient {
             .await
     }
 
-    /// コピー（別フォルダへ複製する）。`dest` は複製先のディレクトリ。
-    ///
-    /// `opera=copy` は APK（`classes11.dex`）に存在する操作で、form の形は
-    /// `opera=move` と同じ（`path` / `dest` / `newname` のオブジェクト）。
+    /// コピー（別フォルダへ複製する）。form の形は `opera=move` と同じ。
     pub async fn copy_entry(
         &self,
         from: &str,
@@ -701,8 +641,6 @@ impl ApiClient {
             .await
     }
 
-    // ---- アップロード ----
-
     /// アップロードの事前登録。返る `uploadid` を分割送信で使う。
     pub async fn precreate(
         &self,
@@ -727,7 +665,7 @@ impl ApiClient {
             ("target_path".to_string(), path.to_string()),
         ];
         let value: Value = self.post_form_json("/api/precreate", params, Vec::new()).await?;
-        // 重複排除（`return_type=2`）の判定に使う形を `--verbose` で追えるようにする。
+        // 重複排除の判定（`return_type`）を追えるようにする。
         if tracing::enabled!(tracing::Level::DEBUG) {
             let keys: Vec<String> = value
                 .as_object()
@@ -737,7 +675,7 @@ impl ApiClient {
             tracing::debug!(target: "terabox_core::api", ?keys, ?return_type, "precreate の応答");
         }
 
-        // 既に同一内容がある場合は `return_type=2` で `info` が返り、送信不要。
+        // 同一内容が既にあると `return_type=2` で `info` が返り、送信不要になる。
         let return_type = value.get("return_type").and_then(|v| v.as_i64()).unwrap_or(0);
         Ok(PrecreateResult {
             upload_id: value
@@ -769,8 +707,7 @@ impl ApiClient {
             ("partoffset".to_string(), offset.to_string()),
             ("jsToken".to_string(), session.js_token.clone()),
         ];
-        // superfile2 は PCS ノード（例: c-jp.terabox.com）へ送る必要がある。
-        // www.terabox.com へ直接送ると openresty が 405 を返す（実測）。
+        // superfile2 は PCS ノードへ送る。www.terabox.com 直送りは openresty が 405 を返す。
         let host = self.upload_host().await?;
         let url = format!("https://{host}/rest/2.0/pcs/superfile2");
         let resp = self
@@ -804,8 +741,7 @@ impl ApiClient {
                 }));
             }
         }
-        // pcs 系は失敗時 `errno` ではなく `error_code` を返すことがある
-        // （dlink で実測）。ここも同じ形を受けられるようにしておく。
+        // pcs 系は失敗時に `errno` ではなく `error_code` を返すことがある。
         if let Some(code) = value
             .get("error_code")
             .and_then(|v| v.as_i64())
@@ -824,15 +760,12 @@ impl ApiClient {
         Ok(value)
     }
 
-    /// アップロード先の PCS ノードを問い合わせる。
-    ///
-    /// `/rest/2.0/pcs/file?method=locateupload` が担当ノードを返す（実測:
-    /// `{"host":"c-jp.terabox.com","expire":600}`）。キャッシュして使い直す。
+    /// アップロード先の PCS ノードを問い合わせ、結果をキャッシュする。
     pub async fn upload_host(&self) -> Result<String, TbxError> {
         {
             let cached = self.upload_host_cache.lock().await;
             if let Some((host, at)) = &*cached {
-                // 返る `expire` は 600 秒。余裕を持って 5 分で取り替える。
+                // `expire` は 600 秒なので、余裕を見て 5 分で取り替える。
                 if at.elapsed() < std::time::Duration::from_secs(300) {
                     return Ok(host.clone());
                 }
@@ -888,8 +821,7 @@ impl ApiClient {
             ("block_list".to_string(), block),
         ];
         let value: Value = self.post_form_json("/api/create", params, Vec::new()).await?;
-        // 同名パスが既にあると、サーバは `name_YYYYMMDD_HHMMSS.ext` を作る（実測）。
-        // どの名前で確定したかを追えるように、応答の `path` を DEBUG ログへ出す。
+        // 同名パスがあるとサーバは `name_YYYYMMDD_HHMMSS.ext` で確定するので、実際の `path` を出す。
         if tracing::enabled!(tracing::Level::DEBUG) {
             let keys: Vec<String> = value
                 .as_object()
@@ -903,17 +835,12 @@ impl ApiClient {
 
     // ---- jsToken 再取得 ----
 
-    /// `errno -6` などで失効した可能性があるとき、`/main` から 1 度だけ取り直す。
+    /// 何もしない。`jsToken` の自動再取得は無限ループの温床になるため、明示的な呼び出しに任せる。
     async fn maybe_refresh(&self, _origin: String) -> Result<(), TbxError> {
-        // 呼び出し側で明示的に `refresh_from_main` を使う設計にしているため、
-        // ここでは何もしない。自動再取得を無制限に行うと無限ループの温床になる。
         Ok(())
     }
 
-    /// `/main` を取得し直して jsToken / bdstoken を更新する。
-    ///
-    /// 呼び出しは明示的に行う（`errno -6` を受けた後など）。連続実行は
-    /// `refresh_lock` で直列化する。
+    /// `/main` を取得し直して jsToken / bdstoken を更新する（`errno -6` を受けた後に明示的に呼ぶ）。
     pub async fn refresh_from_main(&self) -> Result<Bootstrap, TbxError> {
         let _guard = self.refresh_lock.lock().await;
         let session = self.session().await;
@@ -942,7 +869,7 @@ impl ApiClient {
 /// `/api/precreate` の結果。
 #[derive(Debug, Clone)]
 pub struct PrecreateResult {
-    /// 分割送信に使う ID。`return_type=2`（既存流用）では `None`。
+    /// `return_type=2`（既存流用）では `None`。
     pub upload_id: Option<String>,
     /// 1=新規送信が必要, 2=既存ファイルを流用できる。
     pub return_type: i64,
@@ -951,7 +878,6 @@ pub struct PrecreateResult {
 }
 
 impl PrecreateResult {
-    /// 送信不要（サーバ側に同一内容が既にある）か。
     pub fn is_deduplicated(&self) -> bool {
         self.return_type == 2
     }
@@ -959,11 +885,9 @@ impl PrecreateResult {
 
 /// URL でも ID でも受け取り、`1` 始まりの共有 ID に正規化する。
 ///
-/// `/s/1abcdef` のパス部分は既に `1` を含む ID なので、そのまま取り出す。
-/// 先頭に `1` を付け足すと `11abcdef` になってしまう。
+/// `/s/1abcdef` のパス部分は既に `1` を含む ID なので、そのまま取り出す（先頭に足すと `11abcdef` になる）。
 pub fn normalize_shorturl(input: &str) -> String {
     let trimmed = input.trim();
-    // `https://www.terabox.com/s/1abcDEF` 形式
     if let Some(pos) = trimmed.find("/s/") {
         let tail = &trimmed[pos + 3..];
         let id: String = tail
@@ -972,7 +896,6 @@ pub fn normalize_shorturl(input: &str) -> String {
             .collect();
         return id;
     }
-    // `?surl=1abc` 形式
     if let Some(pos) = trimmed.find("surl=") {
         let tail = &trimmed[pos + 5..];
         let id: String = tail
@@ -994,11 +917,7 @@ fn escape_json(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// `opera=rename` 用の `filelist`。
-///
-/// Issue #2 の実測で、要素をオブジェクトにして `newname` をその中へ入れる形が
-/// 正しいと分かった。以前の `["/a/old"]` + トップレベルの `newname` は
-/// `errno 2`（param err）になった。
+/// `opera=rename` 用の `filelist`。要素をオブジェクトにして `newname` を中へ入れる（配列 + トップレベルは `errno 2`）。
 fn rename_filelist(from: &str, new_name: &str) -> String {
     format!(
         "[{{\"path\":\"{}\",\"newname\":\"{}\"}}]",
@@ -1025,12 +944,9 @@ fn rename_params() -> Vec<(String, String)> {
     ]
 }
 
-/// `fs_id` 群を **数値の配列** にする（例: `[1089841491208719]`）。
+/// `fidlist` 用に `fs_id` 群を数値の配列へ変換する（文字列配列・単体値・別キー名は通らない）。
 ///
-/// ゴミ箱系 API の `fidlist` は数値配列でなければ `errno 2`（param err）に
-/// なる（実測: 文字列配列・単体値・別キー名はすべて失敗）。数値として
-/// 解釈できない ID が混じっていたら、その場で明示的に失敗させる。
-/// 黙って 0 や空配列を送ると「何も復元されない」のに成功したように見える。
+/// 数値に解釈できない ID が混じったら失敗させる。0 や空配列を送ると「何も復元されない」のに成功して見える。
 fn numeric_id_array(ids: &[String]) -> Result<String, TbxError> {
     let mut parsed: Vec<String> = Vec::with_capacity(ids.len());
     for raw in ids {
@@ -1116,8 +1032,6 @@ mod tests {
 
     #[test]
     fn rename_filelist_uses_object_elements() {
-        // Issue #2 の実測で、要素をオブジェクトにする形だけが通った。
-        // 配列 + トップレベルの newname へ戻すと errno 2（param err）になる。
         assert_eq!(
             rename_filelist("/a/old.txt", "new.txt"),
             r#"[{"path":"/a/old.txt","newname":"new.txt"}]"#

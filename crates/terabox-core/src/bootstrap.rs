@@ -1,15 +1,7 @@
 //! 初期化ページ（`https://www.terabox.com/main`）からセッション用トークンを取り出す。
 //!
-//! 実測（2026-11-06、APK 4.28.2 解析時）:
-//! - 未ログインでも `/main` は約 775KB の HTML を返す。
-//! - HTML 中に `var templateData = {...};` があり、`bdstoken` / `pcftoken` /
-//!   `uk` を含む。
-//! - 同 HTML に
-//!   ``decodeURIComponent(`function%20fn%28a%29%7Bwindow.jsToken%20%3D%20a%7D%3Bfn%28%22<192桁hex>%22%29`)``
-//!   が埋め込まれており、JS を実行せずに jsToken を取り出せる。
-//!
-//! この 2 点に依存する。見つからない場合は推測で埋めずに
-//! `TbxError::BootstrapFieldMissing` を返す。
+//! HTML 中の `var templateData = {...};` と `decodeURIComponent(...)` 内の `fn("<hex>")` の 2 点に依存する。
+//! 見つからなければ推測で埋めずに `BootstrapFieldMissing` を返す。
 
 use crate::error::{ApiError, TbxError};
 use crate::percent;
@@ -18,23 +10,20 @@ use serde::{Deserialize, Serialize};
 /// `/main` から取得した起動情報。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Bootstrap {
-    /// 書き込み系 API に必要なトークン。未ログインでは空文字。
+    /// 書き込み系 API に必要。未ログインでは空。
     pub bdstoken: Option<String>,
-    /// 読み取り系 API の `jsToken`。192 桁 hex を実測。
+    /// 読み取り系 API の `jsToken`。
     pub js_token: Option<String>,
-    /// 端末識別用の `pcftoken`。
+    /// 端末識別用。
     pub pcf_token: Option<String>,
-    /// ユーザー ID。未ログインでは 0。
+    /// 未ログインでは 0。
     pub uk: Option<String>,
-    /// ログイン済みと判断できるか（`uk` が 0 以外、かつ bdstoken が空でない）。
+    /// `uk` が 0 以外、かつ bdstoken が空でない。
     pub logged_in: bool,
 }
 
 impl Bootstrap {
-    /// HTML から起動情報を取り出す。
-    ///
-    /// `html` は `/main` の応答本文。取り出せなかった項目は `None` のまま返し、
-    /// `js_token` だけは必須として扱う（無いと全 API が通らないため）。
+    /// 取り出せなかった項目は `None` のまま返す。`js_token` だけは必須（無いと全 API が通らない）。
     pub fn parse(html: &str) -> Result<Self, TbxError> {
         let template = parse_template_data(html);
         let js_token = parse_js_token(html)
@@ -96,7 +85,6 @@ fn parse_template_data(html: &str) -> Option<serde_json::Value> {
     let after = &html[start + NEEDLE.len()..];
     let eq = after.find('=')?;
     let rest = &after[eq + 1..];
-    // 先頭の空白を飛ばして `{` を探す。
     let brace = rest.find('{')?;
     let body = &rest[brace..];
     // 波括弧の対応を数えて終端を決める。文字列リテラル内の括弧は数えない。
@@ -140,7 +128,6 @@ fn parse_js_token(html: &str) -> Option<String> {
     while let Some(rel) = html[search_from..].find(NEEDLE) {
         let idx = search_from + rel;
         let tail = &html[idx..];
-        // バッククォートで囲まれた引数を取る。
         if let Some(open) = tail.find('`') {
             if let Some(close_rel) = tail[open + 1..].find('`') {
                 let raw = &tail[open + 1..open + 1 + close_rel];
@@ -155,8 +142,7 @@ fn parse_js_token(html: &str) -> Option<String> {
     None
 }
 
-/// `fn("<hex>")` の引数を取り出す。長さは問わない（形式変化を検知できるように
-/// 呼び出し側で検査する）。
+/// 長さは問わない（形式変化は呼び出し側が検知する）。
 fn extract_fn_argument(decoded: &str) -> Option<String> {
     let pos = decoded.find("fn(")?;
     let after = &decoded[pos + 3..];
@@ -176,7 +162,7 @@ fn extract_fn_argument(decoded: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// 実 HTML の該当部分を再現した合成フィクスチャ（実データのコピーではない）。
+    /// 実 HTML の該当部分を模した合成フィクスチャ（実データのコピーではない）。
     const SAMPLE: &str = r#"<script>var templateData = {"bdstoken":"","pcftoken":"17404426959ca97d8ea452dfca37b03a","userVipIdentity":0,"uk":0};</script><script>try { eval(decodeURIComponent(`function%20fn%28a%29%7Bwindow.jsToken%20%3D%20a%7D%3Bfn%28%22AABBCCDD%22%29`)) } catch(ex) {console.log(ex);}</script>"#;
 
     const LOGGED_IN: &str = r#"<script>var templateData = {"bdstoken":"tok123","pcftoken":"pcf","uk":424242};</script><script>eval(decodeURIComponent(`fn%28%22DEADBEEF%22%29`))</script>"#;

@@ -1,38 +1,25 @@
-//! フォルダ一括ダウンロードの走査。
-//!
-//! リモートを幅優先で辿り、ローカルへ再現する相対パスを作る。転送そのものは
-//! 呼び出し側（CLI）が既存の `Downloader` で行う。ここでは「何をどこへ」だけを
-//! 決めるので、ネットワークに触らない純粋な組み立てとして試験できる。
+//! フォルダ一括ダウンロードの走査（ネットワークに触れない）。
 
 use terabox_core::models::FsEntry;
 use terabox_core::vfs::base_name;
 
-/// 落とす 1 件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedFile {
-    /// リモートの絶対パス。
     pub remote_path: String,
-    /// 保存先のディレクトリ（ルートからの相対）。
     pub relative_dirs: Vec<String>,
-    /// 保存ファイル名。
     pub file_name: String,
-    /// 期待サイズ。
     pub size: u64,
-    /// `fs_id`。
     pub fs_id: String,
 }
 
-/// 作るべき空フォルダ（ルートからの相対）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedDir {
     pub relative_dirs: Vec<String>,
 }
 
-/// 走査結果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     pub dirs: Vec<PlannedDir>,
-    /// 親を先に作れるよう、深さの浅い順に並べる。
     pub files: Vec<PlannedFile>,
 }
 

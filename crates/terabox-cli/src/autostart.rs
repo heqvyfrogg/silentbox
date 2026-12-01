@@ -1,17 +1,8 @@
-//! 起動時の自動実行。
-//!
-//! Windows は HKCU の `Run` キー、Linux は `systemd --user` のユニットを使う。
-//! どちらも**現在のユーザー単位**で、管理者権限を要求しない。
-//!
-//! ## 安全側の設計
-//! - 既定は無効。`enable` を明示したときだけ登録する。
-//! - 登録内容は「マウントだけ」。ファイル転送やログインは自動で走らせない。
-//! - 失敗したときに黙って続行しない。登録できなければ理由を返す。
-//! - `disable` は自分が書いた登録だけを消す。他者の設定を触らない。
+//! PC 起動時の自動マウント登録（Windows は HKCU Run、Linux は systemd --user）。
+//! 既定は無効で、disable は自分が書いた登録だけを消す。
 
 use std::path::PathBuf;
 
-/// 自動実行の登録名。
 const ENTRY_NAME: &str = "silentbox";
 
 /// 切り離し起動用ランチャーの名前（Windows）。
@@ -39,17 +30,12 @@ fn autostart_exe(exe: std::path::PathBuf) -> std::path::PathBuf {
     exe
 }
 
-/// 状態。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    /// 登録されている。
     Enabled {
-        /// 登録されているコマンド列。
         command: String,
     },
-    /// 登録されていない。
     Disabled,
-    /// 確認できなかった（理由付き）。
     Unknown(String),
 }
 
@@ -61,7 +47,6 @@ impl State {
     }
 }
 
-/// 自動実行で使う既定のマウント先。
 pub fn default_target() -> String {
     if cfg!(windows) {
         "T:".to_string()

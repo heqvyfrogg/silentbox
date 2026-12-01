@@ -1,15 +1,5 @@
-//! WebDAV バックエンド。
-//!
-//! インストーラ不要でドライブレターを割り当てたい場合の経路。ローカルに
-//! WebDAV サーバを立て、`net use <drive> http://127.0.0.1:<port>/` で繋ぐ。
-//!
-//! Windows の WebDAV クライアント（WebClient）は Basic 認証を平文で送るため、
-//! 待受は **127.0.0.1 のみ** に限定する。外部公開はしない。
-//!
-//! 対応メソッド: `OPTIONS` / `PROPFIND` / `GET` / `HEAD` / `PUT` / `DELETE` /
-//! `MKCOL` / `MOVE`。`Depth` は 0 と 1 のみ扱う（infinity は 403）。
-//! `GET` は `Range` に対応し、動画プレーヤのシークに耐える。本文は
-//! 1MiB ずつ読み出して流すため、巨大ファイルでもメモリを圧迫しない。
+//! WebDAV バックエンド。ローカルにサーバを立て、Windows は `net use` で繋ぐ。
+//! 待受は 127.0.0.1 のみ（Basic 認証が平文で流れるため外部公開しない）。
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -63,11 +53,8 @@ pub async fn serve_fs_and_connect(
     println!("WebDAV サーバを http://127.0.0.1:{actual_port}/ で起動しました。");
     println!("ドライブ {drive} を割り当てます...");
 
-    // 受付ループを **先に** 回す。`net use` は割り当ての途中で OPTIONS と
-    // PROPFIND を投げ、その応答が返るまで待つ。以前は `net use` の後に
-    // 受付ループを spawn していたため、割り当て中の要求に誰も応答できず
-    // 「システムエラー 67（ネットワーク名が見つかりません）」で失敗した
-    // （実測: 起動直後の OPTIONS が 10 秒でタイムアウトし http_code=000）。
+    // 受付ループを先に回す。`net use` は割り当て中に OPTIONS / PROPFIND を
+    // 投げ、応答が返るまで待つ（後に回すとシステムエラー 67 になる）。
     let server = tokio::spawn(async move {
         loop {
             let (stream, _) = match listener.accept().await {
@@ -90,8 +77,7 @@ pub async fn serve_fs_and_connect(
         }
     });
 
-    // `net use` は外部プロセスを待つので、ランタイムのスレッドを塞がないよう
-    // ブロッキングタスクへ逃がす。
+    // `net use` は外部プロセスを待つので、ブロッキングタスクへ逃がす。
     let drive_owned = drive.to_string();
     let connected = tokio::task::spawn_blocking(move || connect_drive(&drive_owned, actual_port))
         .await
@@ -112,11 +98,7 @@ pub async fn serve_fs_and_connect(
     Ok(())
 }
 
-/// ドライブを割り当てる。
-///
-/// Windows は `net use` でドライブレターを割り当てる。Unix では接続コマンドを
-/// **実行しない**（`mount.davfs` は root 権限と `/etc/fstab` を要求するため、
-/// 勝手に走らせない）。代わりに実際の URL と、その環境で使える手段を出す。
+/// ドライブを割り当てる。Unix では接続コマンドを実行せず案内だけ出す。
 fn connect_drive(drive: &str, port: u16) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
@@ -177,10 +159,7 @@ fn disconnect_drive(drive: &str) {
     }
 }
 
-/// 1 リクエストを処理する。テストからも直接呼べるようにしておく。
-///
-/// 本文の型を総称にしておくことで、実サーバ（`Incoming`）とテスト
-/// （`Full<Bytes>`）の両方から同じ経路を通せる。
+/// 1 リクエストを処理する。本文の型を総称にし、実サーバとテストで共用する。
 pub async fn handle<B>(fs: Arc<dyn RemoteFs + Send + Sync>, req: Request<B>) -> Result<Response<Body>, Infallible>
 where
     B: HttpBody<Data = Bytes> + Send + 'static,
@@ -188,8 +167,7 @@ where
 {
     let method = req.method().clone();
     let path = percent_decode(req.uri().path());
-    // ログ用にヘッダを先に控える。`PUT` などは本文を取るために `req` を
-    // 消費するので、match の後では読めない。
+    // ログ用にヘッダを先に控える（`PUT` は本文取得で `req` を消費する）。
     let depth = req
         .headers()
         .get("Depth")
@@ -222,8 +200,7 @@ where
         _ => text_response(StatusCode::METHOD_NOT_ALLOWED, "未対応のメソッドです"),
     };
 
-    // `--verbose` のときだけ出る。エクスプローラーがどのメソッドをどのパスへ
-    // 送り、何が返ったかを追えるようにする。
+    // `--verbose` のときだけ、メソッド・パス・応答を追えるようにする。
     tracing::debug!(
         method = %method,
         path = %path,
@@ -268,9 +245,8 @@ const ERRNO_NOT_FOUND: i64 = -9;
 
 /// 中身が無い（errno -9）ときは 404、それ以外は 502。
 ///
-/// 作成・名前変更の直後など、親の一覧がまだ反映されていないと `/api/list` が
-/// errno -9 を返す。以前はこれを 502 で返していたため、Windows は「サーバ異常」
-/// と解釈して操作を中断した（Issue #2）。404 なら「まだ無い」として扱われる。
+/// 直後の一覧が未反映だと `/api/list` が errno -9 を返す。502 だと Windows は
+/// サーバ異常と解釈して操作を中断するため、404（まだ無い）に倒す。
 fn not_found_or_gateway(e: &terabox_core::TbxError) -> Response<Body> {
     if let terabox_core::TbxError::Api(api) = e {
         if api.errno == ERRNO_NOT_FOUND {
@@ -316,12 +292,8 @@ where
     let mut items: Vec<(String, Option<FsEntry>)> = Vec::new();
     match fs.metadata(&p).await {
         Ok(Some(meta)) => {
-            // 自身の行も実体の種別（フォルダかファイルか）を返す。以前は
-            // `None` で積んでいたため、`build_multistatus` がコレクション
-            // 扱いにしてサイズ 0 のフォルダとして応答していた。Windows は
-            // これを「同じ名前のフォルダが既にある」と解釈し、エクスプローラで
-            // 「指定されたファイル名と同じ名前のファイルが既に存在します」に
-            // なる（Issue #2）。
+            // 自身も実体の種別で返す。コレクション扱いにすると Windows が
+            // 「同名のフォルダが既にある」と解釈してコピーを失敗させる。
             items.push((
                 p.clone(),
                 Some(FsEntry {
@@ -436,19 +408,13 @@ fn xml_escape(input: &str) -> String {
 enum RangeRequest {
     /// 指定なし。全体を返す。
     Full,
-    /// 解釈できない、または multi-range。仕様どおり全体を返す。
+    /// 解釈できない、または範囲外。
     Unsatisfiable(u64),
     /// 部分的に返す（開始・終了とも含む）。
     Partial(u64, u64),
 }
 
-/// `Range: bytes=start-end` を解釈する。
-///
-/// - ヘッダ無し → `Full`
-/// - `bytes=90-`  → 90 から末尾まで
-/// - `bytes=-10`  → 末尾 10 バイト（HTTP の suffix range）
-/// - 範囲外      → `Unsatisfiable`
-/// - `bytes=0-1,5-6` のような複数範囲 → 全体を返す（`Full` 相当）
+/// `Range: bytes=start-end` を解釈する（複数範囲は全体扱い）。
 fn parse_range(header: Option<&str>, total: u64) -> RangeRequest {
     let Some(header) = header else {
         return RangeRequest::Full;
@@ -664,10 +630,7 @@ async fn mkcol(fs: &(dyn RemoteFs + Send + Sync), path: &str) -> Response<Body> 
 
 /// `PROPPATCH` に 207 で応答する。
 ///
-/// `DAV: 1, 2` を名乗っているため、Windows はコピーの後に Win32 の時刻・
-/// 属性を書きに来る。405 を返すとエクスプローラのコピーが失敗する（Issue #2）。
-/// ここでは要求されたプロパティを「受け取った」とだけ返し、実際の値は
-/// サーバ側の更新時刻をそのまま使う（ローカル 1 人利用の前提）。
+/// Windows はコピー後に Win32 の時刻・属性を書きに来る。405 だとコピーが失敗する。
 async fn proppatch<B>(path: &str, req: Request<B>) -> Response<Body>
 where
     B: HttpBody<Data = Bytes>,
@@ -727,10 +690,8 @@ where
     resp
 }
 
-/// `LOCK` に 200 と `Lock-Token` を返す。
-///
-/// 実際の排他はしない（ローカル 1 人利用の前提）。Windows はコピーの前に
-/// LOCK を投げ、405 だと操作を止める。
+/// `LOCK` に 200 と `Lock-Token` を返す（実際の排他はしない）。
+/// Windows はコピー前に LOCK を投げ、405 だと操作を止める。
 fn lock_response(path: &str) -> Response<Body> {
     let token = "opaquelocktoken:silentbox-00000000-0000-0000-0000-000000000000";
     let xml = format!(
@@ -869,7 +830,7 @@ mod tests {
         assert!(xml.contains("<D:getcontentlength>3</D:getcontentlength>"));
     }
 
-    /// インメモリの `RemoteFs` 実装。ネットワークを使わずにハンドラを検証する。
+    /// インメモリの `RemoteFs` 実装。
     struct MockFs {
         files: std::collections::HashMap<String, Vec<u8>>,
     }
@@ -960,9 +921,7 @@ mod tests {
 
     #[test]
     fn errno_not_found_maps_to_404() {
-        // 作成・名前変更の直後は親の一覧がまだ反映されておらず、`/api/list` が
-        // errno -9 を返す。これを 502 で返すと Windows はサーバ異常と解釈して
-        // 操作を中断する（Issue #2）。
+        // 502 だと Windows はサーバ異常と解釈して操作を中断する。
         let api_err = terabox_core::TbxError::Api(terabox_core::error::ApiError {
             endpoint: "/api/list".into(),
             errno: ERRNO_NOT_FOUND,
@@ -981,9 +940,7 @@ mod tests {
 
     #[tokio::test]
     async fn propfind_file_reports_it_as_a_file() {
-        // 自身の行がコレクション扱いになると、Windows は「同名のフォルダが
-        // 既にある」と解釈してコピーを失敗させる（Issue #2）。ファイルは
-        // ファイルとして、サイズ付きで返ることを固定する。
+        // コレクション扱いにすると Windows が同名フォルダと解釈してコピーを失敗させる。
         let mut files = std::collections::HashMap::new();
         files.insert("/a.bin".to_string(), vec![0u8; 10]);
         let fs: Arc<dyn RemoteFs + Send + Sync> = Arc::new(MockFs { files });
@@ -1008,8 +965,7 @@ mod tests {
 
     #[tokio::test]
     async fn proppatch_answers_207_instead_of_405() {
-        // Windows はコピーの後に Win32 の時刻・属性を書きに来る。405 だと
-        // エクスプローラのコピーが失敗する（Issue #2）。
+        // Windows はコピー後に Win32 の時刻・属性を書きに来る。405 だと失敗する。
         let fs: Arc<dyn RemoteFs + Send + Sync> = Arc::new(MockFs {
             files: Default::default(),
         });

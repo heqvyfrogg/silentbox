@@ -1,10 +1,6 @@
-//! 実ネットワークに対する検証（既定では実行しない）。
+//! 実ネットワークに対する検証（既定では実行しない）。`cargo test --ignored` で明示的に走らせる。
 //!
-//! `cargo test --ignored` で明示的に走らせる。認証不要で確認できる範囲だけを
-//! 対象にし、認証が必要な経路はここでは扱わない（未検証を成功扱いにしない）。
-//!
-//! 実行例:
-//!   cargo test -p terabox-core --test live_anonymous -- --ignored --nocapture
+//! 認証不要で確認できる範囲だけを対象にし、未検証を成功扱いにしない。
 
 use terabox_core::api::ApiClient;
 use terabox_core::bootstrap::Bootstrap;
@@ -22,7 +18,7 @@ fn anon_session() -> Session {
     }
 }
 
-/// `/main` を取得し、jsToken が 192 桁の hex として取り出せることを確認する。
+/// `/main` から jsToken を 192 桁の hex として取り出せること。
 #[tokio::test]
 #[ignore = "実ネットワークへ接続する"]
 async fn bootstrap_from_live_main_page() {
@@ -62,7 +58,7 @@ async fn bootstrap_from_live_main_page() {
     );
 }
 
-/// 未ログインで `/api/list` を叩くと `errno -6` が返ることを確認する。
+/// 未ログインで `/api/list` を叩くと `errno -6` が返ること。
 #[tokio::test]
 #[ignore = "実ネットワークへ接続する"]
 async fn list_without_login_returns_minus_six() {
@@ -77,12 +73,9 @@ async fn list_without_login_returns_minus_six() {
     }
 }
 
-/// 不正な共有リンクは業務エラーとして返ることを確認する。
+/// 不正な共有リンクは業務エラーとして返ること。
 ///
-/// サーバは入力によって `errno` を変える（実測: `1test` は 460030 "dragdrop"、
-/// `1zzzzzzzzz` は 105 "share link error stat"）。特定の値へ固定すると
-/// サーバ側の割り当て変更で壊れるため、ここでは「0 以外の errno で失敗する」
-/// ことだけを検証し、実際の値は表示する。
+/// サーバは入力によって `errno` を変えるので、特定の値へ固定せず「0 以外で失敗する」ことだけを検証する。
 #[tokio::test]
 #[ignore = "実ネットワークへ接続する"]
 async fn invalid_share_link_reports_error() {

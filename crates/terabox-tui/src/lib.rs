@@ -1,13 +1,5 @@
-//! `tbx tui` の対話画面。
-//!
-//! 画面は 4 つ: 一覧 / 転送 / 共有 / 容量。常に左に一覧、右に情報を置く 2 ペイン
-//! 構成にして、キー操作だけで完結させる。
-//!
-//! ## 表示方針
-//! - ダーク配色（背景 #101317 / パネル #171b21 / 罫線 #262c35 /
-//!   本文 #d8dee7 / アクセント #4f9cf9）を 256 色へ割り当てる。
-//! - 1 行 1 エントリの高密度表示。絵文字は使わない。
-//! - 長いパスやハッシュは省略記号で切らない。横スクロールで全文を見せる。
+//! `tbx tui` の対話画面。左に一覧、右に転送 / 共有 / 容量 / ヘルプを置く。
+//! キー操作だけで完結し、長いパスは省略せずに全文を見せる。
 
 use std::time::Duration;
 
@@ -26,7 +18,6 @@ use terabox_core::api::ApiClient;
 use terabox_core::models::{FsEntry, QuotaInfo};
 use terabox_core::vfs::{base_name, normalize_path, parent_path};
 
-/// 配色。端末の 256 色に寄せた近似値。
 mod palette {
     use ratatui::style::Color;
 
@@ -36,11 +27,8 @@ mod palette {
     pub const TEXT: Color = Color::Rgb(216, 222, 231);
     pub const ACCENT: Color = Color::Rgb(79, 156, 249);
     pub const MUTED: Color = Color::Rgb(140, 150, 165);
-    /// 成功・正常を表す色。
     pub const OK: Color = Color::Rgb(90, 200, 130);
-    /// 注意を表す色。
     pub const WARN: Color = Color::Rgb(230, 190, 90);
-    /// 失敗を表す色。
     pub const ERROR: Color = Color::Rgb(230, 110, 110);
 }
 
@@ -53,7 +41,6 @@ enum Pane {
     Help,
 }
 
-/// 画面の状態。
 struct App {
     api: ApiClient,
     cwd: String,
@@ -64,11 +51,8 @@ struct App {
     status: String,
     quota: Option<QuotaInfo>,
     logs: Vec<String>,
-    /// 共有ペインで入力中の URL。
     share_input: String,
-    /// 共有ペインで解決した結果。
     share_entries: Vec<FsEntry>,
-    /// 共有ペインで解決した共有 ID。
     share_id: Option<String>,
 }
 
@@ -127,7 +111,6 @@ async fn event_loop(
 
 /// キー入力を処理する。`false` を返すと終了。
 async fn handle_key(app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
-    // Ctrl+C / q で終了。
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         return Ok(false);
     }
@@ -177,8 +160,7 @@ async fn handle_key(app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
         KeyCode::Char('2') => app.pane = Pane::Share,
         KeyCode::Char('3') => app.pane = Pane::Quota,
         KeyCode::Char('?') => app.pane = Pane::Help,
-        // 共有ペインでは URL を入力し、Enter で解決する。
-        // 共有ペインでは文字を URL 欄へ。ただし操作キー（q/j/k/h/l/d/p/r/1-3/?）は除く。
+        // 共有ペインでは文字を URL 欄へ回す（操作キーは除く）。
         KeyCode::Char(c)
             if app.pane == Pane::Share
                 && !key.modifiers.contains(KeyModifiers::CONTROL)
@@ -250,7 +232,6 @@ impl App {
     }
 }
 
-/// 共有 URL を解決して一覧を取り込む。
 async fn resolve_share(app: &mut App, url: &str) {
     app.status = format!("{url} を解決しています");
     match app.api.shorturl_info(url).await {
@@ -370,7 +351,6 @@ async fn play_entry(app: &mut App, entry: &FsEntry) {
     }
 }
 
-/// PATH 上の実行ファイルを探す。
 fn which_on_path(name: &str) -> Option<String> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
@@ -641,7 +621,7 @@ fn human(n: u64) -> String {
     format!("{v:.1} {}", UNITS[u])
 }
 
-/// 使っていない補助。`base_name` を将来のパンくず表示で使う。
+/// 将来のパンくず表示用（現状は未使用）。
 #[allow(dead_code)]
 fn crumb(path: &str) -> String {
     base_name(path)

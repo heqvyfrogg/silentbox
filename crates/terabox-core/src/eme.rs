@@ -1,35 +1,27 @@
 //! EME（ECB-Mix-ECB）。Halevi–Rogaway 2003 "A Parallelizable Enciphering Mode"。
 //!
-//! rclone crypt のファイル名暗号化がこれを使う。AES-256 の単一ブロック暗号を
-//! 束ねて 16 バイト単位の任意長（最大 2048 バイト = 128 ブロック）の広ブロック
-//! 暗号を作る。同じ平文と同じ tweak からは常に同じ暗号文が出る（決定論的）。
-//! ファイル名を同じ名前で引けるようにするために必須の性質。
-//!
-//! 実装は <https://github.com/rfjakob/eme> の `eme.go` を仕様として移植した。
-//! 同リポジトリのテストベクタ（全ゼロ鍵・全ゼロ tweak・全ゼロ入力 16 バイトと
-//! 2048 バイト）で照合する。
+//! rclone crypt のファイル名暗号化が使う。同じ平文と同じ tweak からは常に同じ暗号文が出る
+//! （決定論的）ことが必須の性質。実装は <https://github.com/rfjakob/eme> の `eme.go` を仕様として移植した。
 
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes256;
 
-/// 1 ブロックのバイト数。
 pub const BLOCK: usize = 16;
 
-/// 扱える最大ブロック数（rclone は 2048 バイト = 128 ブロックまで）。
+/// rclone は 2048 バイト = 128 ブロックまで。
 pub const MAX_BLOCKS: usize = 16 * 8;
 
-/// 方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     Encrypt,
     Decrypt,
 }
 
-/// GF(2^128) 上の 2 倍算（EME-32 ドラフトの `multByTwo`）。
+/// EME-32 ドラフトの `multByTwo`。
 fn mult_by_two(input: &[u8; BLOCK]) -> [u8; BLOCK] {
     let mut out = [0u8; BLOCK];
     out[0] = input[0].wrapping_mul(2);
-    // 定数時間版: `in[15] >= 128` なら 135 を xor する。
+    // `in[15] >= 128` なら 135 を xor する（分岐を避けて定数時間にする）。
     let high_bit = input[BLOCK - 1] >> 7;
     out[0] ^= 135 & high_bit.wrapping_neg();
     for j in 1..BLOCK {
@@ -39,7 +31,7 @@ fn mult_by_two(input: &[u8; BLOCK]) -> [u8; BLOCK] {
     out
 }
 
-/// `LTable[i]`（i=0..m）を作る。L0 = 2 * AES(K; 0)。
+/// `LTable[i]`（i=0..m）。L0 = 2 * AES(K; 0)。
 fn tabulate_l(cipher: &Aes256, m: usize) -> Vec<[u8; BLOCK]> {
     let zero = [0u8; BLOCK];
     let mut li = zero;
@@ -70,9 +62,7 @@ fn xor(a: &[u8; BLOCK], b: &[u8; BLOCK]) -> [u8; BLOCK] {
     out
 }
 
-/// EME の変換。`data` は 16 バイトの倍数で 16..=2048 バイト。
-///
-/// 長さが不正なら `None`（呼び出し元が明示的に失敗させる。パニックしない）。
+/// `data` は 16 バイトの倍数で 16..=2048 バイト。長さが不正なら `None`（パニックしない）。
 pub fn transform(
     key: &[u8; 32],
     tweak: &[u8; BLOCK],
@@ -90,7 +80,7 @@ pub fn transform(
     let cipher = Aes256::new(key.into());
     let table = tabulate_l(&cipher, m);
 
-    // PPPj = AES(K; Pj xor L[j]) を C へ入れる。
+    // PPPj = AES(K; Pj xor L[j])
     let mut c = vec![0u8; data.len()];
     for j in 0..m {
         let pj: [u8; BLOCK] = data[j * BLOCK..(j + 1) * BLOCK].try_into().ok()?;
@@ -127,7 +117,6 @@ pub fn transform(
     }
     c[0..BLOCK].copy_from_slice(&ccc1);
 
-    // 最後にもう一度 AES を通し、L を xor で戻す。
     for j in 0..m {
         let block: [u8; BLOCK] = c[j * BLOCK..(j + 1) * BLOCK].try_into().ok()?;
         let cc = aes_block(&cipher, &block, direction);
@@ -167,7 +156,7 @@ mod tests {
         );
     }
 
-    /// rfjakob/eme の `TestEnc2048` と同じベクタ（2048 バイト = 128 ブロック）。
+    /// rfjakob/eme の `TestEnc2048` と同じベクタ。
     #[test]
     fn known_vector_2048_bytes() {
         let key = [0u8; 32];
@@ -286,14 +275,12 @@ mod tests {
 
     #[test]
     fn mult_by_two_matches_reference() {
-        // Go 実装の `multByTwo` と同じ計算を手で確認する。
         let mut input = [0u8; BLOCK];
         input[0] = 1;
         let out = mult_by_two(&input);
         assert_eq!(out[0], 2);
         assert_eq!(out[1], 0);
 
-        // 最上位ビットが立っていると 135 が入る。
         let mut input = [0u8; BLOCK];
         input[0] = 0x80;
         input[BLOCK - 1] = 0x80;

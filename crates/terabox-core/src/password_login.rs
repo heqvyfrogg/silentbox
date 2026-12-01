@@ -1,22 +1,6 @@
 //! メールアドレス + パスワードの直接ログイン。
 //!
-//! ## 2026-11-30 の実測（Web 版）
-//!
-//! 1. `POST /passport/getpubkey` が `pp1`（AES 暗号文）・`pp2`（16 文字）・
-//!    `pp3`・`pp4` を返す。`pp1` は
-//!    `iv = pp1[0..16]`（ASCII 16 文字）・`key = pp2`（ASCII 16 文字）・
-//!    `ct = base64url(pp1[16..])` の AES-128-CBC で復号でき、
-//!    `-----BEGIN RSA PUBLIC KEY-----` の PEM（1024 bit）が出る。
-//! 2. `POST /passport/prelogin` に `pcftoken` と `browserid` を付けると
-//!    `random`・`seval`・`timestamp` を返す。付けないと `code 2`。
-//! 3. `POST /passport/login` は、**パスワードを送る前の最小要求でも**
-//!    `errno 460030`（`dragdrop`）を返す。Web バンドルの errno 表では
-//!    `captchaVerifyCode: 460030`。つまり Captcha を解かない限り
-//!    ID/パスワードの経路は進めない。
-//!
-//! したがってこのモジュールは「要求を組み立てられる段階まで」を実装し、
-//! Captcha が要求された場合はその旨を明示的なエラーとして返す。
-//! 突破を試みる処理（画像の自動解読など）は入れない。
+//! Captcha を解かない限り ID/パスワードの経路は進めないため、要求を組み立てる段階までを実装する。
 
 use std::time::Duration;
 
@@ -29,11 +13,8 @@ use crate::error::TbxError;
 
 /// ログイン画面（`pcftoken` と `browserid` の取得元）。
 pub const LOGIN_PAGE: &str = "https://www.terabox.com/login";
-/// 公開鍵の取得先。
 pub const PUBKEY_PATH: &str = "/passport/getpubkey";
-/// 事前情報（seval/random/timestamp）の取得先。
 pub const PRELOGIN_PATH: &str = "/passport/prelogin";
-/// ログイン本体。
 pub const LOGIN_PATH: &str = "/passport/login";
 
 const ORIGIN: &str = "https://www.terabox.com";
@@ -50,7 +31,6 @@ pub struct PublicKey {
     pub pp2: String,
     /// 復号した PEM（`BEGIN RSA PUBLIC KEY`）。
     pub pem: String,
-    /// RSA 公開指数と modulus。
     pub n: BigUint,
     pub e: BigUint,
 }
@@ -63,9 +43,7 @@ pub struct PreLogin {
     pub timestamp: i64,
 }
 
-/// ログイン要求の材料。
-///
-/// `Debug` はパスワード暗号文を伏せる（ログへ流さない）。
+/// `Debug` はパスワード暗号文と `prand` を伏せる（ログへ流さない）。
 #[derive(Clone)]
 pub struct LoginRequest {
     pub email: String,
@@ -115,12 +93,7 @@ pub enum LoginOutcome {
 }
 
 
-/// ログインの `errno` を日本語の説明にする（実測した Web バンドルの表から）。
-///
-/// 表の出所: `tmp/wap-login.js` の passportCode（2026-11-30 に取得）と
-/// 実アカウント・存在しないアドレスでの実測（44 / 18 / 102）。
-///
-/// 未知の値は `None` を返し、呼び出し側で「不明」と扱う。
+/// ログインの `errno` を日本語の説明にする（未知の値は `None`）。
 pub fn describe_login_errno(errno: i64) -> Option<&'static str> {
     Some(match errno {
         10 => "メールアドレスの形式が不正です",
@@ -159,7 +132,7 @@ pub fn describe_login_errno(errno: i64) -> Option<&'static str> {
         91 => "アカウントが利用停止されています",
         99 => "原因不明のエラーです",
         100 => "アクセスが頻繁すぎます。しばらく待って再実行してください",
-        // 実測: ログインを連続で送ると 102「hit extra」で弾かれる。待つしかない。
+        // ログインを連続で送ると 102（hit extra）で弾かれる。待つしかない。
         102 => "アクセスが頻繁すぎます。数分待って再実行してください",
         104 => "スライダー Captcha が必要です",
         106 => "reCAPTCHA が必要です",
@@ -174,13 +147,10 @@ pub fn describe_login_errno(errno: i64) -> Option<&'static str> {
     })
 }
 
-/// ログイン画面から `pcftoken` と `browserid` を取り、公開鍵と事前情報を得る。
-///
-/// 実ネットワークへ出る。
+/// ログイン画面から `pcftoken` と `browserid` を取り、公開鍵と事前情報を得る（実ネットワークへ出る）。
 pub async fn prepare(email: &str) -> Result<(LoginRequest, PublicKey), TbxError> {
     let http = build_client()?;
 
-    // 1) ログインページから pcftoken と browserid を得る。
     let resp = http.get(LOGIN_PAGE).send().await?;
     let status = resp.status();
     let cookies = collect_set_cookies(resp.headers());
@@ -195,11 +165,9 @@ pub async fn prepare(email: &str) -> Result<(LoginRequest, PublicKey), TbxError>
     let browserid = browserid_or_err(&cookies)?;
     let cookie_header = format!("browserid={browserid}; csrfToken={}", csrf_or_default(&cookies));
 
-    // 2) 公開鍵。
     let key_value = post_form(&http, PUBKEY_PATH, &common_body(&pcftoken, &browserid)?, &cookie_header).await?;
     let key = parse_public_key(&key_value)?;
 
-    // 3) 事前情報。
     let pre_value = post_form(
         &http,
         PRELOGIN_PATH,
@@ -213,7 +181,6 @@ pub async fn prepare(email: &str) -> Result<(LoginRequest, PublicKey), TbxError>
     .await?;
     let pre = parse_prelogin(&pre_value)?;
 
-    // 4) パスワードは呼び出し側が `encrypt_password` で暗号化して入れる。
     let request = LoginRequest {
         email: email.to_string(),
         prand: String::new(),
@@ -227,11 +194,7 @@ pub async fn prepare(email: &str) -> Result<(LoginRequest, PublicKey), TbxError>
     Ok((request, key))
 }
 
-/// `prand` を計算する（`SHA1("web-<seval>-<pwdCipher>-<email>-<browserid>-<random>")`）。
-///
-/// Web バンドルの `m()` は CryptoJS の `SHA1(...).toString()` を返す。
-/// 引数なしの `toString()` は **16 進（小文字・40 文字）** であり、
-/// base64 ではない。ここを base64url にすると `code 2`（param err）になる（実測）。
+/// `prand` を計算する。SHA1 の hex（小文字 40 文字）で、base64url にすると `code 2` になる。
 pub fn make_prand(
     seval: &str,
     pwd_cipher: &str,
@@ -246,12 +209,7 @@ pub fn make_prand(
 
 /// パスワードを RSA で暗号化する。
 ///
-/// 平文は `md5hex + "32"`（Web バンドルの `i(e)` が MD5 の hex に長さ 2 桁を
-/// 足す処理）と、`encryptRsa` の `2` 番モード（`e = h(md5hex)` を平文にして
-/// `1024 bit` の PKCS#1 v1.5 で暗号化）に合わせる。
-///
-/// 返す形は base64url（`+`→`-`, `/`→`_`）。パディングの `=` は
-/// バンドルの `v(c, 1)` が落とさないので、ここでも残す。
+/// 平文は `md5hex + "32"` で、結果は base64url（`=` は残す）。
 pub fn encrypt_password(password: &str, key: &PublicKey) -> Result<String, TbxError> {
     let md5 = md5_hex(password.as_bytes());
     let plain = format!("{md5}32");
@@ -272,18 +230,11 @@ pub struct CaptchaTicket {
     pub token: String,
     /// `expire`（epoch 秒）。
     pub expire: i64,
-    /// `checkslide` が返した `Set-Cookie: captcha_ticket=...` の `captcha_ticket=値`。
-    ///
-    /// 実測（2026-12-01）: `checkslide` はこの Cookie を返すが、実装は
-    /// `browserid` しか送っていなかった。ブラウザは Cookie を自動で持ち回るため、
-    /// チケットとログイン試行の結び付けにこれが使われている可能性がある。
+    /// `checkslide` が返した `captcha_ticket=値`。ブラウザは Cookie を自動で持ち回るため、ログインへの結び付けに要る。
     pub cookie: Option<String>,
 }
 
-/// Captcha を解いてチケットを取る。
-///
-/// `crate::captcha` の画像解析で候補を出し、`checkslide` が受理するまで
-/// 順に試す（多くても 3 回）。
+/// Captcha を解いてチケットを取る（多くても 3 回で諦める）。
 pub async fn solve_captcha(browserid: &str) -> Result<CaptchaTicket, TbxError> {
     let (token, expire, cookie) =
         crate::captcha::live_ticket_for_with_relation(browserid, "").await?;
@@ -294,16 +245,7 @@ pub async fn solve_captcha(browserid: &str) -> Result<CaptchaTicket, TbxError> {
     })
 }
 
-/// ログイン応答から `ndus` を取り出す。
-///
-/// ## 実測（2026-11-30）
-///
-/// 成功時の本文は `{code: 0, data: {...}}` で、`data` に `ndus` は無い。
-/// `ndus` は **`Set-Cookie` で返る**（名前が `ndus`、値が実際のトークン）。
-/// 本文の `data` には `displayName` / `headUrl` / `need_protect` などだけが入る。
-///
-/// そのため本文だけを見て `ndus` を探すと「ndus がありません」で失敗する。
-/// Cookie を先に読み、無ければ本文の `ndus` を見る。
+/// `ndus` は本文ではなく `Set-Cookie` で返るので、Cookie を先に読み、無ければ本文を見る。
 pub fn extract_ndus(value: &serde_json::Value, set_cookie: &[String]) -> Option<String> {
     // 1) `Set-Cookie: ndus=...`
     for raw in set_cookie {
@@ -338,22 +280,12 @@ pub fn cookies_from_headers(headers: &reqwest::header::HeaderMap) -> Vec<String>
         .collect()
 }
 
-/// 要求を送る。
-///
-/// `errno 460030`（Captcha 必須）は `LoginOutcome::CaptchaRequired` として返す。
-/// `captcha` を渡すと、チケットを **クエリ** に載せる（body でもヘッダでも
-/// 460030 のままだったが、クエリに載せると門が開く。実測 2026-11-30）。
+/// 要求を送る（`errno 460030` は `CaptchaRequired` として返る）。
 pub async fn submit(request: &LoginRequest) -> Result<LoginOutcome, TbxError> {
     submit_with_captcha(request, None).await
 }
 
-/// Captcha のチケットを添えて送る。
-
-/// Captcha のチケットを添えて送る。
-///
-/// `checkslide` が返す `captcha_ticket` Cookie（`captcha.cookie`）も持ち回る。
-/// ブラウザは Cookie を自動で送るが、実装は `browserid` しか送っていなかった
-/// （実測で `checkslide` は `Set-Cookie: captcha_ticket` を返す）。
+/// Captcha のチケットを添えて送る（`captcha_ticket` Cookie も持ち回る）。
 pub async fn submit_with_captcha(
     request: &LoginRequest,
     captcha: Option<&CaptchaTicket>,
@@ -375,15 +307,13 @@ pub async fn submit_with_captcha(
     );
     let extra = match captcha {
         Some(t) => {
-            // チケットは **body とクエリの両方** に載せる。片方だけだと
-            // 460030 のままだった（実測: 両方載せたときだけ門が開く）。
+            // チケットは body とクエリの両方に載せる（片方だけでは 460030 のままだった）。
             body.push_str(&format!(
                 "&CaptchaTicket={}&CaptchaExpire={}",
                 urlencoding::encode(&t.token),
                 t.expire
             ));
             if let Some(slide_cookie) = &t.cookie {
-                // `checkslide` が返した `captcha_ticket` を同じセッションとして送る。
                 cookie.push_str("; ");
                 cookie.push_str(slide_cookie);
             }
@@ -400,7 +330,6 @@ pub async fn submit_with_captcha(
     // `ndus` は本文ではなく `Set-Cookie` で返る（実測）。先に Cookie を見る。
     parse_login_with_ndus(&value, &set_cookie)
 }
-// ---- 応答の解釈（純関数）----
 
 /// `getpubkey` の応答から公開鍵を組み立てる。
 pub fn parse_public_key(value: &serde_json::Value) -> Result<PublicKey, TbxError> {
@@ -441,7 +370,6 @@ pub fn parse_prelogin(value: &serde_json::Value) -> Result<PreLogin, TbxError> {
     })
 }
 
-/// `login` の応答を結果へ写す。
 /// 本文から `displayName` を取り出す。
 fn display_name_of(value: &serde_json::Value) -> Option<String> {
     value
@@ -462,17 +390,13 @@ fn userid_of(value: &serde_json::Value) -> Option<String> {
             other => other.to_string(),
         })
 }
-/// `Set-Cookie` を加味して応答を解釈する。
-///
-/// `ndus` は本文ではなく `Set-Cookie` で返る（実測）。本文だけを見ると
-/// 成功応答でも「ndus がありません」で失敗する。
+/// `ndus` が本文に無くても `Set-Cookie` にあれば成功として扱う。
 pub fn parse_login_with_ndus(
     value: &serde_json::Value,
     set_cookie: &[String],
 ) -> Result<LoginOutcome, TbxError> {
     let cookie_ndus = extract_ndus(value, set_cookie);
     match parse_login(value) {
-        // 本文に ndus が無くても、Cookie にあれば成功として扱う。
         Err(TbxError::Other(ref msg)) if msg.contains("ndus") && cookie_ndus.is_some() => {
             Ok(LoginOutcome::LoggedIn {
                 ndus: cookie_ndus.expect("checked"),
@@ -547,10 +471,7 @@ pub fn parse_login(value: &serde_json::Value) -> Result<LoginOutcome, TbxError> 
     }
 }
 
-/// `pp1` を AES-128-CBC で復号して PEM を返す。
-///
-/// `iv = pp1[0..16]`（ASCII）・`key = pp2`（ASCII 16 文字）・
-/// `ct = base64url(pp1[16..])`。実測で `BEGIN RSA PUBLIC KEY` が出ることを確認済み。
+/// `pp1` を AES-128-CBC で復号して PEM を返す（`iv = pp1[0..16]`・`key = pp2`・`ct = base64url(pp1[16..])`）。
 pub fn decrypt_pp1(pp1: &str, pp2: &str) -> Result<String, TbxError> {
     if pp1.len() < 16 {
         return Err(TbxError::Other("pp1 が短すぎます".into()));
@@ -592,8 +513,7 @@ pub fn parse_rsa_public_pem(pem: &str) -> Result<(BigUint, BigUint), TbxError> {
     let der = base64::engine::general_purpose::STANDARD
         .decode(body.trim())
         .map_err(|e| TbxError::Other(format!("PEM の base64 を読めません: {e}")))?;
-    // SubjectPublicKeyInfo? それとも PKCS#1 RSAPublicKey? 先頭の並びで判定する。
-    // PKCS#1: SEQUENCE { INTEGER n, INTEGER e }
+    // PKCS#1 の `SEQUENCE { INTEGER n, INTEGER e }` だけを受ける。
     let (n, e) = parse_der_rsa_public_key(&der)
         .ok_or_else(|| TbxError::Other("RSA 公開鍵の DER を解釈できません".into()))?;
     Ok((n, e))
@@ -605,7 +525,7 @@ fn parse_der_rsa_public_key(der: &[u8]) -> Option<(BigUint, BigUint)> {
     if tag != 0x30 {
         return None;
     }
-    // 1 つ目の INTEGER = modulus。2 つ目 = 指数。
+    // 1 つ目の INTEGER = modulus、2 つ目 = 指数。
     let (t1, n_bytes, rest) = take_tlv_split(body)?;
     if t1 != 0x02 {
         return None;
@@ -718,8 +638,6 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, TbxError> {
         .map_err(|e| TbxError::Other(format!("base64 を復号できません: {e}")))
 }
 
-// ---- HTTP 補助 ----
-
 fn build_client() -> Result<reqwest::Client, TbxError> {
     Ok(crate::http::client_builder()?
         .timeout(HTTP_TIMEOUT)
@@ -743,10 +661,7 @@ async fn post_form(
     Ok(post_form_with_extra(http, path, body, cookie, "").await?.0)
 }
 
-/// クエリへ追加パラメータを足して送る。
-///
-/// `extra` は `&k=v` の形（先頭の `&` を含む）。Captcha のチケットは
-/// **クエリ** に載ると門が開く（body とヘッダでは 460030 のまま。実測）。
+/// クエリへ `&k=v` を足して送る。Captcha のチケットはクエリに載ると門が開く。
 async fn post_form_with_extra(
     http: &reqwest::Client,
     path: &str,
@@ -861,7 +776,6 @@ mod tests {
 
     #[test]
     fn prand_is_hex_of_the_joined_string() {
-        // 実測の形: "web-seval-pwdCipher-email-browserid-random" の SHA1 を
         // CryptoJS の toString() と同じ 16 進（小文字 40 文字）で返す。
         let prand = make_prand("abc", "cipher", "a@b.c", "bid", 4);
         let digest = Sha1::digest(b"web-abc-cipher-a@b.c-bid-4");
@@ -880,13 +794,11 @@ mod tests {
 
     #[test]
     fn pkcs1_v15_padding_round_trip_structure() {
-        // 小さな鍵で「パディングの形」と「modpow が可逆」を確認する。
-        // n = 0x00C1... のような実鍵サイズは不要。構造だけを固定する。
+        // 実鍵サイズは不要。パディングの構造と長さだけを固定する。
         let n = BigUint::parse_bytes(b"FFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF", 16).unwrap();
         let e = BigUint::from(65537u32);
-        let k = 8usize; // 8 バイト鍵に 1 バイト平文（8 >= 1 + 11 は満たさないので縮める）
+        let k = 8usize;
         let _ = (n, e, k);
-        // 実際の k=128 / 34 バイト平文で長さと先頭バイトを確認する。
         let n2 = BigUint::from_bytes_be(&[0xFF; 128]);
         let e2 = BigUint::from(65537u32);
         let plain = b"x";
@@ -905,8 +817,7 @@ mod tests {
 
     #[test]
     fn der_parses_rsa_public_key() {
-        // SEQUENCE { INTEGER 0x010203, INTEGER 0x010001 }
-        // 中身は 5 + 5 = 10 バイト。SEQUENCE の長さは 0x0A（0x08 は誤り）。
+        // 中身は 5 + 5 = 10 バイトなので SEQUENCE の長さは 0x0A。
         let der = [
             0x30, 0x0a, 0x02, 0x03, 0x01, 0x02, 0x03, 0x02, 0x03, 0x01, 0x00, 0x01,
         ];
@@ -917,7 +828,7 @@ mod tests {
 
     #[test]
     fn describe_login_errno_covers_measured_values() {
-        // 実測で見た値（44 / 18 / 102）と、Web バンドルの表にある代表値。
+        // Web バンドルの表にある代表値。
         assert!(describe_login_errno(44).unwrap().contains("存在しません"));
         assert!(describe_login_errno(18).unwrap().contains("パスワード"));
         assert!(describe_login_errno(102).unwrap().contains("頻繁"));
@@ -929,7 +840,6 @@ mod tests {
 
     #[test]
     fn extract_ndus_prefers_set_cookie() {
-        // 実測: 成功時は Set-Cookie に ndus が入り、本文には無い。
         let body = serde_json::json!({"code": 0, "data": {"displayName": "x"}});
         let cookies = vec!["ndus=YqTokenValue".to_string()];
         assert_eq!(
@@ -942,7 +852,6 @@ mod tests {
             extract_ndus(&with_body, &[]).as_deref(),
             Some("FromBody")
         );
-        // どちらも無ければ None。
         assert_eq!(extract_ndus(&body, &[]), None);
         // 他の Cookie は拾わない。
         let other = vec!["PANWEB=1".to_string(), "lang=ja".to_string()];
@@ -1029,10 +938,7 @@ mod tests {
         assert!(text.contains("a@b.c"), "メールは出してよい: {text}");
     }
 
-    /// 実ネットワークでの確認。`--ignored` を付けたときだけ走る。
-    ///
-    /// 公開鍵の復号（AES）と DER 解釈が実応答で成立すること、および
-    /// `passport/login` が Captcha を要求することを確認する。
+    /// 実ネットワークでの確認（`--ignored` のときだけ走る）。
     #[test]
     #[ignore]
     fn live_prepare_and_captcha_gate() {

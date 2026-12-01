@@ -1,7 +1,4 @@
-//! セッション情報。
-//!
-//! 秘密情報（`ndus` / `js_token` / `bdstoken`）は `Debug` で必ず伏せる。
-//! 設定ファイル・ログ・エラー出力へ生値を流さないための最低限の防御。
+//! セッション情報。秘密情報（`ndus` / `js_token` / `bdstoken`）は `Debug` で必ず伏せる。
 
 use std::fmt;
 
@@ -14,21 +11,20 @@ use crate::bootstrap::Bootstrap;
 pub struct Session {
     /// `ndus` Cookie。数日で失効する。
     pub ndus: String,
-    /// `jsToken`。読み取り系 API の必須パラメータ。
+    /// 読み取り系 API の必須パラメータ。
     pub js_token: String,
-    /// `bdstoken`。書き込み系 API の必須パラメータ。未ログインでは空。
+    /// 書き込み系 API の必須パラメータ。未ログインでは空。
     pub bdstoken: Option<String>,
-    /// ユーザー ID。
     pub uk: Option<String>,
-    /// このセッションで使う User-Agent。dlink 取得と実 DL で一致させる。
+    /// dlink 取得と実 DL で一致させる必要がある。
     pub user_agent: String,
-    /// 取得時刻（epoch 秒）。失効判定の目安に使う。
+    /// epoch 秒。
     pub acquired_at: i64,
 }
 
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // 秘密情報は長さだけを示す。値は絶対に出さない。
+        // 値は絶対に出さない。
         f.debug_struct("Session")
             .field("ndus", &Redacted::new(&self.ndus))
             .field("js_token", &Redacted::new(&self.js_token))
@@ -56,7 +52,7 @@ impl fmt::Debug for Redacted<'_> {
 }
 
 impl Session {
-    /// 起動情報と `ndus` からセッションを組み立てる。
+    /// 起動情報と `ndus` から組み立てる。
     pub fn from_bootstrap(ndus: &str, bootstrap: &Bootstrap, user_agent: &str) -> Option<Self> {
         let js_token = bootstrap.js_token.clone()?;
         Some(Self {
@@ -74,7 +70,7 @@ impl Session {
         self.bdstoken.as_deref().map(|t| !t.is_empty()).unwrap_or(false)
     }
 
-    /// 起動情報から取り込んだ新しいトークンで更新する（`jsToken` 再取得用）。
+    /// `jsToken` を取り直したときに使う。`uk` が "0" のときは既存値を残す。
     pub fn refresh_from(&mut self, bootstrap: &Bootstrap) {
         if let Some(token) = &bootstrap.js_token {
             self.js_token = token.clone();
@@ -92,7 +88,7 @@ impl Session {
         self.acquired_at = now_epoch();
     }
 
-    /// 表示用のアカウント識別子。`uk` が無ければ「不明」。
+    /// `uk` が無ければ「不明」。
     pub fn account_label(&self) -> String {
         match &self.uk {
             Some(uk) if !uk.is_empty() && uk != "0" => format!("uk={uk}"),
@@ -100,7 +96,6 @@ impl Session {
         }
     }
 
-    /// 経過時間（秒）。
     pub fn age_seconds(&self) -> i64 {
         now_epoch().saturating_sub(self.acquired_at)
     }

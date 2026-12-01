@@ -1,12 +1,5 @@
-//! QR コードと非対話貼り付けを使ったログイン。
-//!
-//! 既定の経路は QR コード。端末に QR を表示し、スマホの TeraBox アプリで
-//! 読み取り・承認すると、サーバがトップレベルの `ndus` を返す。受け取った
-//! `ndus` で `/main` を読み直し、`jsToken` / `bdstoken` を取り出してセッションを
-//! 組み立てる。画像を端末に出すだけで済むため、GUI も外部ブラウザも要らない。
-//!
-//! 非対話環境（サーバー / CI）では `--paste --ndus-stdin` / `--ndus-file` /
-//! `TBX_NDUS` で `ndus` を直接渡せる。推測でログイン済み扱いにはしない。
+//! QR コードと ndus 貼り付けによるログイン。
+//! 非対話環境では --paste 系や TBX_NDUS で ndus を渡す。
 
 use std::time::Duration;
 
@@ -14,7 +7,6 @@ use terabox_core::bootstrap::Bootstrap;
 use terabox_core::qrlogin::{self, PollOutcome, QrLogin};
 use terabox_core::{Session, DEFAULT_UA};
 
-/// ログイン画面の URL（セッショントークンの取り直しに使う）。
 pub const LOGIN_URL: &str = "https://www.terabox.com/main";
 
 /// QR ログインのポーリング上限回数。
@@ -75,10 +67,6 @@ pub async fn login_with_qr(json: bool) -> Result<Session, String> {
     ))
 }
 
-/// QR ログインの入口（`GET /login`）の疎通を確認する。
-///
-/// `browserid` Cookie と `pcftoken` が返るかどうかだけを見る。QR の発行は
-/// しない（診断で副作用を増やさない）。取得した値は表示しない。
 pub async fn probe_qr_login_api(base_url: &str) -> Result<(), String> {
     let url = format!("{}/login", base_url.trim_end_matches('/'));
     let client = terabox_core::http::client_builder()
@@ -125,7 +113,6 @@ pub async fn probe_qr_login_api(base_url: &str) -> Result<(), String> {
     }
 }
 
-/// `Set-Cookie` 1 件が指定名の Cookie か。
 fn cookie_has_name(set_cookie: &str, name: &str) -> bool {
     let first = set_cookie.split(';').next().unwrap_or_default().trim();
     match first.split_once('=') {
@@ -134,9 +121,6 @@ fn cookie_has_name(set_cookie: &str, name: &str) -> bool {
     }
 }
 
-/// HTML 中から `pcftoken` の値を取り出す。
-///
-/// `var templateData = {"pcftoken":"..."}` 形式の埋め込みを想定する。
 fn extract_pcftoken(body: &str) -> Option<&str> {
     const KEY: &str = "\"pcftoken\":\"";
     let start = body.find(KEY)? + KEY.len();
@@ -149,7 +133,6 @@ fn extract_pcftoken(body: &str) -> Option<&str> {
     }
 }
 
-/// 案内文の出力先。`--json` では標準出力を JSON 専用に保つ。
 fn emit(json: bool, text: &str) {
     if json {
         eprintln!("{text}");
@@ -186,10 +169,7 @@ pub async fn fetch_bootstrap(ndus: &str, user_agent: &str) -> Result<Bootstrap, 
     Bootstrap::parse(&body).map_err(|e| e.to_string())
 }
 
-/// 入力文字列から `ndus` の値を取り出して検証する。
-///
-/// 素の値だけでなく、`ndus=<value>` や `Cookie: PANWEB=1; ndus=<value>` の
-/// 形式も受け入れる。エラー文に生の値は含めない（ログ・端末への漏洩防止）。
+/// ndus=<value> や Cookie ヘッダ形式も受け付ける。エラー文に生の値は出さない。
 pub fn normalize_ndus_input(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
@@ -233,9 +213,6 @@ pub fn normalize_ndus_input(raw: &str) -> Result<String, String> {
     Ok(extracted.to_string())
 }
 
-/// 貼り付けログイン用の入力を受け取ってセッションを作る。
-///
-/// `ndus` は必須。`jsToken` は省略できる（`/main` から取り直す）。
 pub async fn login_with_paste(ndus: String, js_token: Option<String>) -> Result<Session, String> {
     let ndus = normalize_ndus_input(&ndus)?;
     let mut bootstrap = fetch_bootstrap(&ndus, DEFAULT_UA).await?;

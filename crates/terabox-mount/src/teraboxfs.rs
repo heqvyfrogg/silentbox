@@ -1,18 +1,5 @@
 //! WinFsp バックエンド（`winfsp` 0.13 / WinFsp 2.1）。
-//!
-//! ## ビルド要件（実測で確定）
-//! - ターゲットは **`x86_64-pc-windows-msvc` のみ**。`windows-gnu` では
-//!   `winfsp-sys` の build script が `unsupported triple x86_64-pc-windows-gnu`
-//!   で停止する。
-//! - `[build-dependencies]` に `winfsp` を入れ、`build.rs` で
-//!   `winfsp::build::winfsp_link_delayload()` を呼ぶ（遅延リンクが必須）。
-//! - `winfsp-x64.dll` を実行ファイルと同じディレクトリに置くか、WinFsp の
-//!   `bin` を PATH に含める。無いと起動時に 1285（0x505）で落ちる。
-//!
-//! ## 実装範囲
-//! 一覧・メタ・読み出し・書き込み（全体置き換え）・削除・改名・フォルダ作成。
-//! 部分書き込みとサイズ変更は TeraBox 側の API が持たないため明示的に拒否する
-//! （黙って握り潰すとデータを壊す）。
+//! 一覧・メタ・読み書き・削除・改名・フォルダ作成を `RemoteFs` 経由で提供する。
 
 #[cfg(all(windows, feature = "winfsp-backend"))]
 mod imp {
@@ -64,23 +51,13 @@ mod imp {
         info.change_time = stamp;
     }
 
-    /// 開いているハンドル。
-    ///
-    /// TeraBox の API はオブジェクト全体の置き換えしか提供しないため、
-    /// 書き込みはメモリ上に溜めて `flush` / `cleanup` のときに 1 回だけ
-    /// アップロードする。これが無いと、WinFsp が 1 バイトずつ送ってくる
-    /// ような書き方（`WriteAllText` など）で毎回全置換が走る。
+    /// 開いているハンドル。書き込みはメモリに溜め、`flush` / `cleanup` で送る。
     pub struct FsHandle {
         path: String,
         is_dir: bool,
         /// 書き込み途中の内容。`None` は「変更なし」。
         pending: std::sync::Mutex<Option<Vec<u8>>>,
-        /// 次に途中送信する長さ。送るたびに倍にする。
-        ///
-        /// TeraBox は全体置換しか提供しないため、閾値で送るたびに「それまでの
-        /// 全量」を送り直すことになる。固定閾値だと、閾値を超えてからは
-        /// 書き込みのたびに全量再送になり二乗で遅くなる（実測: 100 MiB の
-        /// 書き込みが 0.28 MiB/s）。閾値を倍々に伸ばせば、再送は log2 回で済む。
+        /// 次に途中送信する長さ。全体置換しかないため倍々に伸ばす。
         next_spill: std::sync::Mutex<Option<usize>>,
     }
 
@@ -95,8 +72,6 @@ mod imp {
         }
 
         /// 次に途中送信すべき長さを返し、閾値を倍へ進める。
-        ///
-        /// `base` は最初の閾値。まだ設定されていれば `base` から始める。
         fn take_spill_threshold(&self, base: usize) -> usize {
             let mut guard = self.next_spill.lock().unwrap_or_else(|e| e.into_inner());
             let current = guard.unwrap_or(base);
@@ -110,9 +85,7 @@ mod imp {
             guard.clone()
         }
 
-        /// 溜めている書き込みの長さ。`dirty_bytes` は全体を clone するため、
-        /// 送るかどうかの判定にはこちらを使う（書き込みのたびに全体を
-        /// コピーすると、細かい書き込みが続くほど二乗で遅くなる）。
+        /// 溜めている書き込みの長さ（全体 clone を避ける）。
         fn dirty_len(&self) -> usize {
             let guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             guard.as_ref().map(|v| v.len()).unwrap_or(0)
@@ -135,17 +108,9 @@ mod imp {
     }
 
     /// 書き込みを溜めてから送る閾値の既定値（8 MiB）。
-    ///
-    /// `write` のたびに全体を送ると、N 回に分けて書くアプリでは N 回の全量
-    /// アップロードになる（暗号化時はそのたびに全体を暗号化する）。閾値までは
-    /// 溜め、超えたら送る。`flush` と `cleanup` で必ず送る。
     const DEFAULT_WRITE_BUFFER: usize = 8 * 1024 * 1024;
 
     /// ファイルシステム本体。
-    ///
-    /// 暗号化層（`CryptFs`）を差し込めるよう、具象 `TeraBoxFs` ではなく
-    /// `RemoteFs` のトレイトオブジェクトで持つ。容量だけは `RemoteFs` の
-    /// 契約に含まれないため、マウント側からクロージャで渡す。
     pub struct TeraBoxFsContext {
         fs: Arc<dyn terabox_core::vfs::RemoteFs + Send + Sync>,
         usage: Option<Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync>>,
@@ -189,8 +154,7 @@ mod imp {
         }
 
         fn close(&self, context: Self::FileContext) {
-            // ハンドルが閉じる直前に、未送信の書き込みを流す。
-            // `close` は失敗を返せないため、結果はログに残すだけ。
+            // 閉じる直前に未送信の書き込みを流す（失敗はログのみ）。
             let _ = self.persist(&context);
         }
 
@@ -215,8 +179,7 @@ mod imp {
             &self,
             out_volume_info: &mut winfsp::filesystem::VolumeInfo,
         ) -> winfsp::Result<()> {
-            // 実際の容量をサーバから取る。取れない場合は「不明」を意味する
-            // 0 を返す（推測値で 512GB のような嘘を表示しない）。
+            // 実際の容量を取る。取れなければ 0（推測値を表示しない）。
             let usage = self.usage.as_ref().and_then(|f| f());
             match usage {
                 Some((total, free)) => {
@@ -250,8 +213,7 @@ mod imp {
             for entry in entries {
                 let name = entry.display_name().to_string();
                 if !started {
-                    // WinFsp のマーカーは 8.3 形式（例: `tbx-prob`）で返る。
-                    // フルネーム比較だけでは一致せず、2 ページ目以降が欠落する。
+                    // WinFsp のマーカーは 8.3 形式で返るため、短縮名でも比較する。
                     if let Some(marker_name) = &marker_raw {
                         if crate::winname::marker_matches(marker_name, &name) {
                             started = true;
@@ -292,10 +254,8 @@ mod imp {
             _extra_buffer: Option<&[u8]>,
             file_info: &mut FileInfo,
         ) -> winfsp::Result<()> {
-            // 既存ファイルを開き直して書き直すとき、WinFsp は先に `overwrite` を
-            // 呼ぶ。既定実装は `STATUS_INVALID_DEVICE_REQUEST` を返すため、
-            // これが無いと `WriteAllText` による上書きが「Incorrect function」
-            // で失敗する（実測）。ここではバッファを空にして長さを 0 に戻す。
+            // 既定実装は `STATUS_INVALID_DEVICE_REQUEST` を返すため、
+            // これが無いと `WriteAllText` の上書きが「Incorrect function」で失敗する。
             {
                 let mut guard = context
                     .pending
@@ -320,8 +280,7 @@ mod imp {
                 return Ok(0);
             }
 
-            // 未送信の書き込みがあれば、そちらを優先して返す（書いた直後の
-            // 読み出しでサーバの古い内容を見せない）。
+            // 未送信の書き込みを優先して返す（直後の read で古い内容を見せない）。
             if let Some(buf) = context.dirty_bytes() {
                 let start = (offset as usize).min(buf.len());
                 let end = (start + want as usize).min(buf.len());
@@ -352,21 +311,13 @@ mod imp {
             _constrained_io: bool,
             file_info: &mut FileInfo,
         ) -> winfsp::Result<u32> {
-            // バッファへ溜めるだけにする。送信は `flush` と `cleanup` だけ。
-            //
-            // TeraBox の API はオブジェクト全体の置き換えしか提供しない。途中で
-            // 送ると「まだ書き込み途中の内容で丸ごと上書き」したうえ、続きが
-            // 来るたびにまた全体を送ることになり、転送量が二乗に増える（実測:
-            // 20 MiB の書き込みで 8 MiB 以降の毎回の write が全量再送になり、
-            // 34.6 秒かかった）。`flush` は失敗を返せる確定点なので、そこで
-            // 1 回だけ送れば足りる。
+            // バッファへ溜めるだけ。全体置換しかないため、途中送信は転送量が
+            // 二乗に増える。`flush` は失敗を返せる確定点なのでそこで送る。
             context.buffer_write(offset, buffer, write_to_eof);
             let len = context.dirty_len();
 
-            // 閾値 0 でなければ、巨大なファイルでメモリを圧迫しないよう、
-            // 一定量を超えたら途中送信する。閾値は倍々に伸ばすので、再送は
-            // log2 回に収まる（固定値だと二乗で遅くなる。実測あり）。
-            // 通常の使い方（`flush` が来る書き方）ではここは通らない。
+            // 巨大ファイルでメモリを圧迫しないよう、閾値を超えたら途中送信する。
+            // 閾値は倍々に伸ばすので再送は log2 回で済む。
             let spill_at = if self.write_buffer == 0 {
                 0
             } else {
@@ -408,9 +359,8 @@ mod imp {
             if is_dir {
                 block_on(self.fs.create_dir(&path)).map_err(|_| FspError::IO(ErrorKind::Other))?;
             }
-            // ファイルは、実際に書き込みが来たとき（flush / cleanup）に作る。
-            // ここで空ファイルを送ると、その後の書き込みで別名ファイルが
-            // 増える（`/api/create` は同名を上書きしないため）。
+            // ファイルは書き込みが来たとき（flush / cleanup）に作る。
+            // ここで空ファイルを送ると、`/api/create` が同名を上書きしないため別名が増える。
             Ok(FsHandle::new(path, is_dir))
         }
 
@@ -420,11 +370,7 @@ mod imp {
             _file_name: Option<&U16CStr>,
             flags: u32,
         ) {
-            // `del` は `set_delete` を呼ばず、`cleanup` に削除フラグを立てて
-            // 来る（実測: flags=33 = 0x20 | FspCleanupDelete(0x01)。
-            // `set_delete` は一度も呼ばれなかった）。以前はここで即 return
-            // していたため、削除が黙って捨てられ「Incorrect function」に
-            // なり、ファイルが消えなかった。
+            // `del` は `set_delete` を呼ばず、`cleanup` に削除フラグを立てて来る。
             if flags & winfsp::constants::FspCleanupFlags::FspCleanupDelete as u32 != 0 {
                 if let Err(e) = block_on(self.fs.delete(&context.path)) {
                     // `cleanup` は失敗を返せない。ログだけ残す。
@@ -490,8 +436,7 @@ mod imp {
             _file_info: &mut FileInfo,
         ) -> winfsp::Result<()> {
             if let Some(handle) = context {
-                // `flush` は失敗を返せる唯一の確定点。ここで返さないと、
-                // 書けたように見えて実際には送れていない状態になる。
+                // `flush` は失敗を返せる確定点。ここで返さないと送信漏れが成功に見える。
                 self.persist(handle)?;
             }
             Ok(())
@@ -499,10 +444,7 @@ mod imp {
     }
 
     impl TeraBoxFsContext {
-        /// 溜めた書き込みをサーバへ送る。送ったらバッファを空にする。
-        ///
-        /// 失敗しても呼び出し元（WinFsp のコールバック）はログを残すだけで、
-        /// バッファは捨てる。捨てないと同じ内容を何度も送り続ける。
+        /// 溜めた書き込みをサーバへ送る。成否にかかわらずバッファは捨てる。
         fn persist(&self, handle: &FsHandle) -> winfsp::Result<()> {
             let Some(buf) = handle.dirty_bytes() else {
                 return Ok(());
@@ -590,8 +532,7 @@ mod imp {
             p.post_cleanup_when_modified_only(true);
         }
 
-        // `winfsp_init` は `LoadLibraryW("winfsp-x64.dll")` を名前で呼ぶ。PATH に
-        // 無い環境では失敗するので、先に絶対パスで読み込んで解決させる。
+        // `winfsp_init` は DLL を名前で読み込むため、先に絶対パスで解決させる。
         let loaded = crate::preload_winfsp_dll();
         if std::env::var_os("TBX_WINFSP_TRACE").is_some() {
             match &loaded {
@@ -619,8 +560,7 @@ mod imp {
             .map_err(|e| anyhow::anyhow!("{drive} をマウントできませんでした: {e}"))?;
         println!("{drive} に TeraBox をマウントしました。Ctrl+C で終了します。");
 
-        // 以前は 4 固定。読み出しは dlink キャッシュで軽くなったので、
-        // 同時に走る範囲取得を増やして待ち時間を減らす。
+        // 読み出しは HTTP 待ちが支配的なので並列度を上げる。
         host.start_with_threads(threads.max(1) as u32)
             .map_err(|e| anyhow::anyhow!("WinFsp を開始できませんでした: {e}"))?;
 
@@ -668,10 +608,7 @@ mod imp {
 
         #[test]
         fn cleanup_delete_flag_is_the_delete_path() {
-            // 実測: `del` は `set_delete` を呼ばず、`cleanup` に
-            // flags=33（0x20 | FspCleanupDelete(0x01)）を立てて来る。
-            // この定数が 0x01 であることを固定する（値が変われば
-            // 削除が再び黙って捨てられる）。
+            // `del` は `cleanup` に flags=0x20 | FspCleanupDelete(0x01) を立てて来る。
             use winfsp::constants::FspCleanupFlags;
             assert_eq!(FspCleanupFlags::FspCleanupDelete as u32, 0x01);
             let flags = 0x20u32 | FspCleanupFlags::FspCleanupDelete as u32;

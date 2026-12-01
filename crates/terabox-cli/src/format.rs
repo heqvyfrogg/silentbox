@@ -1,14 +1,8 @@
-//! 表示まわり。人間向けの整形だけを置く。
-//!
-//! 方針:
-//! - 数値やパスを `...` で切り詰めない（全文を出す）。
-//! - 絵文字を使わない。
-//! - 単位は SI ではなく 1024 進で表示し、桁を明示する。
+//! 人間向けの表示整形。切り詰めず、絵文字を使わない。
 
 use terabox_core::models::{FsEntry, QuotaInfo};
 use terabox_core::transfer::Progress;
 
-/// バイト数を読みやすくする。`1234` → `1.2 KiB`。
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
     if n < 1024 {
@@ -23,7 +17,6 @@ pub fn bytes(n: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// 速度表示。`bytes_per_sec` は f64。
 pub fn speed(bytes_per_sec: f64) -> String {
     if !bytes_per_sec.is_finite() || bytes_per_sec <= 0.0 {
         return "0 B/s".to_string();
@@ -31,7 +24,6 @@ pub fn speed(bytes_per_sec: f64) -> String {
     format!("{}/s", bytes((bytes_per_sec.round()) as u64))
 }
 
-/// 進捗バー。`width` 文字で描く。`done > total` でも 100% を超えない。
 pub fn bar(done: u64, total: u64, width: usize) -> String {
     if total == 0 {
         return format!("[{}] 0 バイト", "-".repeat(width.saturating_sub(2)));
@@ -228,7 +220,6 @@ pub fn pad_display(s: &str, width: usize) -> String {
     out
 }
 
-/// 表示幅で右寄せする（数値の桁揃え用）。
 pub fn pad_display_right(s: &str, width: usize) -> String {
     use unicode_width::UnicodeWidthStr;
     let w = s.width();

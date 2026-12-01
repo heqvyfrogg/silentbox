@@ -1,7 +1,4 @@
-//! アカウントの索引。
-//!
-//! 秘密情報はここに置かない。名前・`uk`（表示用の識別子）・登録時刻だけを持つ。
-//! 実体（`ndus` / `jsToken` / `bdstoken`）は [`crate::secret`] が預かる。
+//! アカウント索引。秘密情報は持たず、名前・uk・登録時刻だけを扱う。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -11,12 +8,9 @@ use serde::{Deserialize, Serialize};
 /// 索引に載る 1 件。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AccountEntry {
-    /// 利用者が付けた名前。
     pub name: String,
-    /// サーバが返した `uk`。未取得なら `None`。
     #[serde(default)]
     pub uk: Option<String>,
-    /// 登録時刻（epoch 秒）。
     #[serde(default)]
     pub added_at: i64,
 }
@@ -24,15 +18,12 @@ pub struct AccountEntry {
 /// 索引ファイル全体。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Index {
-    /// 既定で使うアカウント名。
     #[serde(default)]
     pub current: String,
-    /// 登録済みのアカウント。
     #[serde(default)]
     pub accounts: Vec<AccountEntry>,
 }
 
-/// 名前として許す文字数。
 const MAX_NAME_LEN: usize = 32;
 
 /// 旧版が使っていた既定名。移行の受け皿として予約する。
@@ -65,7 +56,6 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 索引ファイルのパス。
 pub fn index_path(home: &Path) -> PathBuf {
     home.join("accounts.toml")
 }

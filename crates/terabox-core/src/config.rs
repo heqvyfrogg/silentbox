@@ -1,42 +1,28 @@
-//! 設定ファイルとパス解決。
-//!
-//! 秘密情報はここに置かない（Windows 資格情報マネージャを使う）。
-//! パスは `TBX_HOME` があればそれを、無ければ OS の標準ディレクトリを使う。
+//! 設定ファイルとパス解決。秘密情報は置かない（OS の資格情報ストアを使う）。パスは `TBX_HOME` を優先する。
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 設定。
-///
-/// `serde(default)` を付けているため、設定ファイルには書きたい項目だけを
-/// 書ける。以前は全項目が必須で、`mount_threads` だけを書いた設定ファイルが
-/// 「missing field `user_agent`」で読めなかった（実測）。
+/// 項目ごとに `serde(default)` が効くので、設定ファイルには書きたい項目だけを書ける。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// User-Agent。既定は `DEFAULT_UA` と一致させる。
+    /// 既定は `DEFAULT_UA`。
     pub user_agent: String,
-    /// 既定の分割接続数。
     pub connections: u8,
-    /// 1 接続あたりの分割サイズ（MiB）。
+    /// MiB。
     pub part_size_mib: u64,
-    /// ダウンロード先の既定ディレクトリ。
     pub download_dir: PathBuf,
-    /// プレーヤの優先順。先頭から存在確認する。
+    /// 先頭から存在確認する。
     pub players: Vec<String>,
-    /// キャッシュ上限（MiB）。マウントの読み出しキャッシュに使う。
+    /// マウントの読み出しキャッシュ用（MiB）。
     pub cache_limit_mib: u64,
-    /// API の基底 URL。通常は変更しない。
+    /// 通常は変更しない。
     pub base_url: String,
-    /// 溜めた書き込みの上限（MiB）。
-    ///
-    /// 送信は `flush` / `cleanup` で 1 回だけ行う。ここで送るのは上限の 8 倍を
-    /// 超えたときだけ（メモリの保護）。0 で上限を無効にする。
+    /// 送信は `flush` / `cleanup` で 1 回だけ。ここで送るのは上限の 8 倍を超えたときだけ（メモリ保護）。0 で無効。
     #[serde(default = "default_write_buffer_mib")]
     pub write_buffer_mib: u64,
-    /// マウントの同時実行スレッド数。
-    ///
     /// WinFsp のホストスレッドと FUSE のイベントループスレッドに使う。
     #[serde(default = "default_mount_threads")]
     pub mount_threads: u16,
@@ -67,7 +53,7 @@ impl Default for Config {
 }
 
 impl Config {
-    /// 設定を読み込む。存在しなければ既定値を返す（書き込みはしない）。
+    /// 存在しなければ既定値を返す（書き込みはしない）。
     pub fn load() -> Result<Self, crate::TbxError> {
         let path = config_path();
         if !path.exists() {
@@ -95,7 +81,6 @@ impl Config {
         Ok(cfg)
     }
 
-    /// 設定を保存する。
     pub fn save(&self) -> Result<(), crate::TbxError> {
         let path = config_path();
         if let Some(parent) = path.parent() {
@@ -106,13 +91,12 @@ impl Config {
         write_private(&path, text.as_bytes())
     }
 
-    /// 1 接続あたりの分割サイズ（バイト）。
     pub fn part_size_bytes(&self) -> u64 {
         self.part_size_mib.saturating_mul(1024 * 1024)
     }
 }
 
-/// ルートディレクトリ。`TBX_HOME` があれば優先する。
+/// `TBX_HOME` があれば優先する。
 pub fn tbx_home() -> PathBuf {
     if let Some(dir) = std::env::var_os("TBX_HOME") {
         return PathBuf::from(dir);
@@ -122,7 +106,6 @@ pub fn tbx_home() -> PathBuf {
         .join("tbx")
 }
 
-/// 状態（台帳・キャッシュ）ディレクトリ。
 pub fn state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("TBX_HOME") {
         return PathBuf::from(dir);
@@ -132,23 +115,16 @@ pub fn state_dir() -> PathBuf {
         .join("tbx")
 }
 
-/// 設定ファイルのパス。
 pub fn config_path() -> PathBuf {
     tbx_home().join("config.toml")
 }
 
-/// 台帳（SQLite）のパス。
-///
-/// アカウントごとに分ける。レジューム状態はアカウントを跨いでは意味を持たない
-/// ため、混ぜると別アカウントの続きを送ってしまう。
+/// アカウントごとに分ける。レジューム状態はアカウントを跨ぐと意味を持たない。
 pub fn ledger_path() -> PathBuf {
     state_dir().join(format!("state-{}.db", account_name()))
 }
 
-/// 現在使うアカウント名。`main` が解決して環境変数へ書き戻す。
-///
-/// 解決の優先順は CLI 側（`accounts::resolve`）に 1 箇所だけ置く。ここでは
-/// 決定済みの値を読むだけにして、下位のモジュールが独自に解釈しないようにする。
+/// `main` が解決して環境変数へ書き戻す。解決の優先順は CLI 側（`accounts::resolve`）に 1 箇所だけ置く。
 pub fn account_name() -> String {
     match std::env::var("TBX_ACCOUNT") {
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
@@ -156,7 +132,6 @@ pub fn account_name() -> String {
     }
 }
 
-/// キャッシュディレクトリ。
 pub fn cache_dir() -> PathBuf {
     state_dir().join("cache")
 }
@@ -195,8 +170,6 @@ mod tests {
 
     #[test]
     fn partial_config_uses_defaults_for_missing_keys() {
-        // `tbx config` で 1 項目だけ書いた設定ファイルが読めること。
-        // 以前は全項目必須で `missing field 'user_agent'` になった（実測）。
         let parsed: Config =
             toml::from_str("mount_threads = 16").expect("部分的な設定が読めるはず");
         assert_eq!(parsed.mount_threads, 16);
@@ -224,14 +197,12 @@ mod tests {
 
     #[test]
     fn home_override_is_used() {
-        // 環境変数の読み取りのみを確認する（値を書き換えない）。
         let resolved = tbx_home();
         assert!(!resolved.as_os_str().is_empty());
     }
 
     #[test]
     fn ledger_path_differs_per_account_name() {
-        // 環境変数を書き換えずに、既定名の構成だけを確認する。
         let path = ledger_path();
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(file.starts_with("state-"), "{file}");

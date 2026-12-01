@@ -1,10 +1,9 @@
-//! メール + パスワードのログインを最後まで組み立てる実測（Captcha 込み）。
+//! メール + パスワードのログインを Captcha 込みで最後まで組み立てる手動プローブ。
 //!
 //! 使い方: `cargo run -p terabox-core --example password_login_probe -- <email> <password>`
 //!
-//! 引数が無い場合は存在しないアドレスを使う。その場合でも
-//! `code 44`（`user not exist`）が返れば、Captcha の門は開いて
-//! 「アカウント照合まで進んだ」ことを示す（資格情報の正誤ではない）。
+//! 引数が無ければ存在しないアドレスを使う。`code 44`（`user not exist`）が返れば Captcha の門は開いて
+//! 「アカウント照合まで進んだ」ことになる（資格情報の正誤ではない）。
 use terabox_core::password_login::{self, LoginOutcome};
 
 #[tokio::main]

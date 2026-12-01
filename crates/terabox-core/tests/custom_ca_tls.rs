@@ -1,10 +1,5 @@
-//! カスタム CA による TLS 中継環境を再現する結合テスト（Issue #3 回帰テスト）。
-//!
-//! テスト実行時にメモリ上で自己署名 CA と `127.0.0.1` 向けサーバー証明書を生成し、
-//! ローカル HTTPS サーバーを立てて以下を実測する:
-//! 1. CA 未指定のクライアントでは証明書検証エラーで拒否されること。
-//! 2. CA PEM バンドルを指定したクライアントでは HTTP 200 が返ること。
-//! 3. `inspect_ca_env_with` が PEM 内の証明書件数を正しく報告すること。
+//! カスタム CA による TLS 中継環境の再現（回帰テスト）。実行時にメモリ上で自己署名 CA と
+//! `127.0.0.1` 向けサーバー証明書を作り、ローカル HTTPS サーバーを立てて CA の扱いを確かめる。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +11,6 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 fn build_ca_and_server_cert() -> (String, Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
-    // 1. テスト用カスタム CA
     let mut ca_params = CertificateParams::default();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params
@@ -26,7 +20,7 @@ fn build_ca_and_server_cert() -> (String, Vec<CertificateDer<'static>>, PrivateK
     let ca_cert = ca_params.self_signed(&ca_key).expect("CA cert");
     let ca_pem = ca_cert.pem();
 
-    // 2. 127.0.0.1 向けサーバー証明書（カスタム CA で署名）
+    // 127.0.0.1 向けサーバー証明書（カスタム CA で署名）
     let server_params =
         CertificateParams::new(vec!["127.0.0.1".to_string(), "localhost".to_string()])
             .expect("server params");

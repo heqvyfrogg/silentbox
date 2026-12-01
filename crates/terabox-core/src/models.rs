@@ -1,47 +1,39 @@
-//! API が返すデータ構造。
-//!
-//! フィールド名は TeraBox の生 JSON に合わせる。未知フィールドは無視するが、
-//! 表示に必要な値は欠けても `None` で保持し、推測値で埋めない。
+//! API が返すデータ構造。フィールド名は生 JSON に合わせ、欠けた値は `None` のまま持ち越す（推測で埋めない）。
 
 use serde::{Deserialize, Serialize};
 
 /// ファイル/フォルダ 1 件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsEntry {
-    /// サーバ側の一意 ID。文字列で保持する（数値精度の取りこぼしを避ける）。
+    /// 数値で来ると 2^53 超を取りこぼすので文字列で保持する。
     #[serde(default, deserialize_with = "de_fs_id")]
     pub fs_id: String,
-    /// 親からの名前。
     #[serde(default)]
     pub server_filename: String,
-    /// 絶対パス。
     #[serde(default)]
     pub path: String,
-    /// ディレクトリなら 1。
     #[serde(default, deserialize_with = "de_int_bool")]
     pub isdir: bool,
-    /// バイト数。ディレクトリは 0。
     #[serde(default)]
     pub size: u64,
-    /// サーバ側更新時刻（epoch 秒）。
+    /// epoch 秒。
     #[serde(default)]
     pub server_mtime: i64,
-    /// サーバ側作成時刻（epoch 秒）。
+    /// epoch 秒。
     #[serde(default)]
     pub server_ctime: i64,
-    /// MD5（`md5` フィールド。ディレクトリでは空）。
+    /// `md5` フィールド。ディレクトリでは空。
     #[serde(default)]
     pub md5: String,
-    /// サムネイル URL（ある場合のみ）。
     #[serde(default)]
     pub thumbs: Option<serde_json::Value>,
-    /// カテゴリ番号（1=動画, 2=音声, 3=画像, 4=文書, 5=アプリ, 6=その他）。
+    /// 1=動画, 2=音声, 3=画像, 4=文書, 5=アプリ, 6=その他。
     #[serde(default)]
     pub category: Option<i64>,
 }
 
 impl FsEntry {
-    /// 一覧表示用の名前。`server_filename` が空なら `path` の末尾で補う。
+    /// `server_filename` が空なら `path` の末尾で補う。
     pub fn display_name(&self) -> &str {
         if !self.server_filename.is_empty() {
             return &self.server_filename;
@@ -52,7 +44,7 @@ impl FsEntry {
         }
     }
 
-    /// 更新時刻をローカル時刻の文字列にする。0 は「不明」。
+    /// 0 は「不明」。
     pub fn mtime_display(&self) -> String {
         if self.server_mtime <= 0 {
             return "不明".to_string();
@@ -67,7 +59,7 @@ impl FsEntry {
     }
 }
 
-/// `fs_id` は数値でも文字列でも来るため、両方を受けて文字列化する。
+/// `fs_id` は数値でも文字列でも来る。
 fn de_fs_id<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -104,7 +96,7 @@ where
     deserializer.deserialize_any(V)
 }
 
-/// `0/1` の数値と `true/false` の両方を受ける。
+/// `0/1` の数値と `true/false` の両方が来る。
 fn de_int_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -151,37 +143,32 @@ pub struct ListResponse {
     pub request_id: Option<serde_json::Value>,
     #[serde(default)]
     pub list: Vec<FsEntry>,
-    /// サーバ側のカーソル。存在すれば続きがある。
+    /// 存在すれば続きがある。
     #[serde(default)]
     pub cursor: Option<serde_json::Value>,
     #[serde(default)]
     pub has_more: Option<i64>,
 }
 
-/// `/api/quota` 応答と `/api/user/getinfo` 応答を合成した容量情報。
-///
-/// 取得できなかった項目は `None` のままにする。推定値は入れない。
+/// `/api/quota` と `/api/user/getinfo` を合成した容量情報。取得できなかった項目は `None` のままにする。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QuotaInfo {
-    /// 総容量（バイト）。
     pub total_bytes: Option<u64>,
-    /// 使用量（バイト）。
     pub used_bytes: Option<u64>,
-    /// 無料枠の上限（バイト）。サーバが返した場合のみ。
+    /// サーバが返した場合のみ。
     pub free_limit_bytes: Option<u64>,
-    /// VIP かどうか。
     pub is_vip: Option<bool>,
-    /// VIP 種別の生値（`VIP_TYPE_*` 相当）。
+    /// `VIP_TYPE_*` 相当の生値。
     pub vip_kind: Option<String>,
-    /// 単一ファイル上限（バイト）。サーバが返した場合のみ。
+    /// サーバが返した場合のみ。
     pub max_file_size_bytes: Option<u64>,
-    /// 同時ダウンロード可否。サーバが返した場合のみ。
+    /// サーバが返した場合のみ。
     pub concurrent_download_allowed: Option<bool>,
-    /// 恒久枠の上限（バイト）。`extra.init_quota_type` から読む。
+    /// `extra.init_quota_type` から読む。
     pub permanent_quota_bytes: Option<u64>,
-    /// 期間限定枠の上限（バイト）。`extra.init_quota_type` から読む。
+    /// `extra.init_quota_type` から読む。
     pub temporary_quota_bytes: Option<u64>,
-    /// 期間限定枠の期限（epoch 秒）。`extra.time_limit_quota_expire_time`。
+    /// `extra.time_limit_quota_expire_time`。
     pub temporary_quota_expires_at: Option<i64>,
     /// `extra.init_quota_type` の生値（例: `permanent_30g_temp_994g`）。
     pub quota_type_raw: Option<String>,
@@ -189,10 +176,7 @@ pub struct QuotaInfo {
     pub unavailable: Vec<String>,
 }
 
-/// `permanent_30g_temp_994g` のような文字列から枠の内訳を読む。
-///
-/// `permanent_<n>g` と `temp_<n>g` を探す。見つからなければ `None` を返す
-/// （推測で補わない）。
+/// `permanent_<n>g` と `temp_<n>g` を探す。見つからなければ `None`（推測で補わない）。
 pub fn parse_quota_type(raw: &str) -> (Option<u64>, Option<u64>) {
     fn number_after(input: &str, prefix: &str) -> Option<u64> {
         let rest = input.split(prefix).nth(1)?;
@@ -201,7 +185,7 @@ pub fn parse_quota_type(raw: &str) -> (Option<u64>, Option<u64>) {
             return None;
         }
         let value: u64 = digits.parse().ok()?;
-        // 単位は末尾の 1 文字（g / t / m）。
+        // 単位は数字の直後の 1 文字。
         let unit = rest[digits.len()..].chars().next()?;
         let multiplier = match unit {
             'g' | 'G' => 1024u64.pow(3),
@@ -216,7 +200,7 @@ pub fn parse_quota_type(raw: &str) -> (Option<u64>, Option<u64>) {
 }
 
 impl QuotaInfo {
-    /// 残量。総量と使用量の両方が取れたときだけ算出する。
+    /// 総量と使用量の両方が取れたときだけ算出する。
     pub fn free_bytes(&self) -> Option<u64> {
         match (self.total_bytes, self.used_bytes) {
             (Some(t), Some(u)) => Some(t.saturating_sub(u)),
@@ -225,18 +209,14 @@ impl QuotaInfo {
     }
 }
 
-/// 共有リンクの情報。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ShareInfo {
-    /// 共有 ID。
     pub share_id: String,
     /// 共有したユーザーの `uk`。
     pub uk: String,
-    /// 共有の説明。
     pub description: Option<String>,
-    /// 期限切れかどうか（サーバが返した場合）。
+    /// サーバが返した場合のみ。
     pub expired: Option<bool>,
-    /// 中身の一覧。
     pub entries: Vec<FsEntry>,
 }
 
@@ -278,12 +258,10 @@ mod tests {
 
     #[test]
     fn unavailable_does_not_repeat_the_same_item() {
-        // `tbx whoami` で「VIP 状態」が 2 行並んでいた（実測）。取得失敗と
-        // 「サーバが値を返していません」を重ねないための判定を固定する。
+        // 同じ項目について「取得失敗」と「サーバが返していない」を重ねない。
         let mut info = QuotaInfo::default();
         info.unavailable
             .push("VIP 状態（取得に失敗しました）".to_string());
-        // 同じ項目の後段メッセージは足さない、という条件をここで表現する。
         let has_vip = info.unavailable.iter().any(|m| m.starts_with("VIP 状態"));
         assert!(has_vip);
         assert_eq!(info.unavailable.len(), 1);
