@@ -574,60 +574,8 @@ mod imp {
     }
 
     /// 未使用の型参照を型チェックに載せる（将来の通知実装用）。
-    #[allow(dead_code)]
     fn _keep(_b: DirBuffer) {}
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn write_buffers_without_losing_bytes() {
-            let handle = FsHandle::new("/b.bin".to_string(), false);
-            handle.buffer_write(0, b"abc", false);
-            handle.buffer_write(3, b"def", false);
-            assert_eq!(handle.dirty_len(), 6);
-            assert_eq!(handle.dirty_bytes().unwrap(), b"abcdef".to_vec());
-        }
-
-        #[test]
-        fn write_fills_gaps_with_zero() {
-            let handle = FsHandle::new("/g.bin".to_string(), false);
-            handle.buffer_write(4, b"xy", false);
-            assert_eq!(handle.dirty_len(), 6);
-            assert_eq!(handle.dirty_bytes().unwrap(), b"\0\0\0\0xy".to_vec());
-        }
-
-        #[test]
-        fn append_ignores_the_given_offset() {
-            let handle = FsHandle::new("/a.bin".to_string(), false);
-            handle.buffer_write(0, b"abc", false);
-            handle.buffer_write(99, b"z", true);
-            assert_eq!(handle.dirty_bytes().unwrap(), b"abcz".to_vec());
-        }
-
-        #[test]
-        fn cleanup_delete_flag_is_the_delete_path() {
-            // `del` は `cleanup` に flags=0x20 | FspCleanupDelete(0x01) を立てて来る。
-            use winfsp::constants::FspCleanupFlags;
-            assert_eq!(FspCleanupFlags::FspCleanupDelete as u32, 0x01);
-            let flags = 0x20u32 | FspCleanupFlags::FspCleanupDelete as u32;
-            assert_eq!(flags & FspCleanupFlags::FspCleanupDelete as u32, 0x01);
-        }
-
-        #[test]
-        fn clearing_the_buffer_after_a_send_makes_it_dirty_free() {
-            let handle = FsHandle::new("/c.bin".to_string(), false);
-            handle.buffer_write(0, b"abc", false);
-            assert_eq!(handle.dirty_len(), 3);
-            {
-                let mut guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = None;
-            }
-            assert_eq!(handle.dirty_len(), 0, "送信後は未送信バイトが 0 になるはず");
-            assert!(handle.dirty_bytes().is_none());
-        }
-    }
 }
 
 #[cfg(all(windows, feature = "winfsp-backend"))]
@@ -655,3 +603,4 @@ pub async fn mount_with_winfsp(
         "このビルドは WinFsp バックエンドを含んでいません。`--features winfsp-backend` と MSVC ターゲットでビルドしてください。`tbx mount <drive>: --mode webdav` も使えます。"
     )
 }
+

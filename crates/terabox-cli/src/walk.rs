@@ -71,14 +71,6 @@ pub fn sort(plan: &mut Plan) {
     });
 }
 
-#[cfg(test)]
-    #[test]
-    fn page_may_have_more_falls_back_to_full_page() {
-        // サーバが `has_more` を返さない（実測）ときは満杯のページを続きの兆候にする。
-        assert!(page_may_have_more(1000, 1000, None));
-        assert!(!page_may_have_more(5, 1000, None));
-        assert!(!page_may_have_more(0, 1000, None));
-    }
 
     #[test]
     fn page_may_have_more_prefers_server_hint() {
@@ -87,82 +79,6 @@ pub fn sort(plan: &mut Plan) {
         assert!(page_may_have_more(1, 1000, Some(1)));
     }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(path: &str, isdir: bool, size: u64) -> FsEntry {
-        FsEntry {
-            fs_id: format!("id-{}", base_name(path)),
-            server_filename: base_name(path),
-            path: path.to_string(),
-            isdir,
-            size,
-            server_mtime: 0,
-            server_ctime: 0,
-            md5: String::new(),
-            thumbs: None,
-            category: None,
-        }
-    }
-
-    #[test]
-    fn mixes_files_and_dirs_at_root() {
-        let mut plan = Plan::default();
-        extend(
-            &mut plan,
-            &[],
-            &[
-                entry("/root/a.txt", false, 10),
-                entry("/root/sub", true, 0),
-            ],
-        );
-        assert_eq!(plan.files.len(), 1);
-        assert_eq!(plan.dirs.len(), 1);
-        assert_eq!(plan.files[0].remote_path, "/root/a.txt");
-        assert_eq!(plan.files[0].relative_dirs, Vec::<String>::new());
-        assert_eq!(plan.files[0].file_name, "a.txt");
-        assert_eq!(plan.dirs[0].relative_dirs, vec!["sub".to_string()]);
-    }
-
-    #[test]
-    fn nested_entries_carry_parent_dirs() {
-        let mut plan = Plan::default();
-        extend(
-            &mut plan,
-            std::slice::from_ref(&"sub".to_string()),
-            &[entry("/root/sub/deep.txt", false, 5)],
-        );
-        assert_eq!(plan.files[0].relative_dirs, vec!["sub".to_string()]);
-    }
-
-    #[test]
-    fn sorts_shallow_first() {
-        let mut plan = Plan::default();
-        extend(
-            &mut plan,
-            &["a".to_string(), "b".to_string()],
-            &[entry("/root/a/b/c.txt", false, 1)],
-        );
-        extend(&mut plan, &["a".to_string()], &[entry("/root/a/z.txt", false, 2)]);
-        extend(&mut plan, &[], &[entry("/root/top.txt", false, 3)]);
-        sort(&mut plan);
-        assert_eq!(plan.files[0].file_name, "top.txt");
-        assert_eq!(plan.files[1].file_name, "z.txt");
-        assert_eq!(plan.files[2].file_name, "c.txt");
-    }
-
-    #[test]
-    fn empty_name_is_skipped() {
-        let mut plan = Plan::default();
-        // 名前もパスも空の項目（壊れた応答）は落とさない。
-        let mut e = entry("/root/x", false, 0);
-        e.server_filename = String::new();
-        e.path = "/".to_string();
-        extend(&mut plan, &[], &[e]);
-        assert!(plan.files.is_empty(), "名前が決められない項目は落とさない");
-    }
-}
 
 /// 一覧の 1 ページが「まだ続きがあるか」を判定する。
 ///

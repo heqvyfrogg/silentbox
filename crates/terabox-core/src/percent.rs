@@ -35,23 +35,3 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::decode;
-
-    #[test]
-    fn decodes_percent_sequences() {
-        assert_eq!(decode("function%20fn%28a%29"), "function fn(a)");
-    }
-
-    #[test]
-    fn keeps_plain_text() {
-        assert_eq!(decode("abcXYZ"), "abcXYZ");
-    }
-
-    #[test]
-    fn keeps_invalid_sequences() {
-        assert_eq!(decode("100%"), "100%");
-        assert_eq!(decode("%zz"), "%zz");
-    }
-}

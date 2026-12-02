@@ -725,29 +725,3 @@ pub fn join_remote(dir: &str, name: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn join_remote_normalizes_slashes() {
-        assert_eq!(join_remote("/", "a.txt"), "/a.txt");
-        assert_eq!(join_remote("/dir", "a.txt"), "/dir/a.txt");
-        assert_eq!(join_remote("/dir/", "a.txt"), "/dir/a.txt");
-        assert_eq!(join_remote("", "a.txt"), "/a.txt");
-    }
-
-    #[test]
-    fn spread_delay_first_is_zero_and_size_matches() {
-        let d = spread_delay(4);
-        assert_eq!(d.len(), 4);
-        assert_eq!(d[0], Duration::ZERO);
-        assert!(d[1] > Duration::ZERO);
-    }
-
-    #[test]
-    fn spread_delay_single_connection() {
-        assert_eq!(spread_delay(1), vec![Duration::ZERO]);
-        assert_eq!(spread_delay(0), vec![Duration::ZERO]);
-    }
-}

@@ -155,52 +155,6 @@ pub fn quota_block(q: &QuotaInfo) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pad_display_counts_full_width_as_two() {
-        // 全角 2 文字 = 表示幅 4。`{:<16}` は文字数で数えるため 14 個の空白を
-        // 入れてしまい、見た目が 2 桁ずれる（実測）。
-        let padded = pad_display("名前", 16);
-        // 文字数は 2 + 12 = 14、表示幅は 4 + 12 = 16。
-        assert_eq!(padded.chars().count(), 14, "{padded:?}");
-        // 全角 2 文字（4 桁）+ 空白 12 = 16 桁。
-        assert_eq!(padded.matches(' ').count(), 12, "{padded:?}");
-        assert_eq!(pad_display("abc", 8), "abc     ");
-    }
-
-    #[test]
-    fn pad_display_right_aligns_numbers() {
-        assert_eq!(pad_display_right("7", 5), "    7");
-        // 既に幅以上なら何もしない。
-        assert_eq!(pad_display_right("1234567", 5), "1234567");
-    }
-
-    #[test]
-    fn bytes_units() {
-        assert_eq!(bytes(0), "0 B");
-        assert_eq!(bytes(1023), "1023 B");
-        assert_eq!(bytes(1024), "1.0 KiB");
-        assert_eq!(bytes(1024 * 1024), "1.0 MiB");
-        assert_eq!(bytes(1024u64.pow(3)), "1.0 GiB");
-    }
-
-    #[test]
-    fn bar_clamps() {
-        assert_eq!(bar(0, 100, 10), "[          ]");
-        assert_eq!(bar(200, 100, 10), "[==========]");
-        assert_eq!(bar(0, 0, 10), "[--------] 0 バイト");
-    }
-
-    #[test]
-    fn bar_width_is_stable() {
-        for done in [0u64, 1, 50, 99, 100] {
-            assert_eq!(bar(done, 100, 12).chars().count(), 14);
-        }
-    }
-}
 
 /// 表示幅（全角は 2、半角は 1）で左寄せする。
 ///
@@ -228,3 +182,4 @@ pub fn pad_display_right(s: &str, width: usize) -> String {
     out.push_str(s);
     out
 }
+

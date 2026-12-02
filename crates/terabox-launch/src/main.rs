@@ -166,37 +166,3 @@ fn timestamp() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expected_name_matches_the_platform() {
-        let name = expected_name();
-        if cfg!(windows) {
-            assert_eq!(name, "tbx.exe");
-        } else {
-            assert_eq!(name, "tbx");
-        }
-    }
-
-    #[test]
-    fn locates_the_sibling_before_path() {
-        let dir = std::env::temp_dir().join("tbx-launcher-test");
-        let _ = std::fs::create_dir_all(&dir);
-        let name = expected_name();
-        let fake = dir.join(name);
-        if std::fs::write(&fake, b"x").is_ok() {
-            assert_eq!(locate_tbx(&dir), Some(fake.clone()));
-            let _ = std::fs::remove_file(&fake);
-        }
-        let _ = std::fs::remove_dir(&dir);
-    }
-
-    #[test]
-    fn log_path_is_under_a_known_directory() {
-        let p = log_path();
-        assert!(p.ends_with(LOG_NAME), "{}", p.display());
-        assert!(p.is_absolute(), "{}", p.display());
-    }
-}

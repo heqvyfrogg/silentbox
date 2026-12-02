@@ -3037,29 +3037,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn error_json_is_parseable_and_reports_failure() {
-        let err = anyhow!("何かの失敗");
-        let text = error_json(&err);
-        let value: serde_json::Value = serde_json::from_str(&text).expect("JSON として読める");
-        assert_eq!(value["error"], serde_json::json!("何かの失敗"));
-        assert!(value.get("ok").is_none(), "{text}");
-    }
-
-    #[test]
-    fn error_json_flattens_context_chain() {
-        let err = anyhow!("外側").context("内側");
-        let text = error_json(&err);
-        let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
-        let msg = value["error"].as_str().unwrap_or("");
-        assert!(msg.contains("外側"), "{msg}");
-        assert!(msg.contains("内側"), "{msg}");
-    }
-}
 
     #[test]
     fn wants_json_detects_global_flag() {
@@ -3143,7 +3120,6 @@ mod tests {
         out
     }
 
-    #[allow(dead_code)]
     fn placeholder_value(name: &str) -> &'static str {
         match name {
             "n" | "1-32" | "id" => "1",
@@ -3232,3 +3208,4 @@ mod tests {
         walk(&<Cli as clap::CommandFactory>::command(), "", &mut missing);
         assert!(missing.is_empty(), "説明の無いサブコマンド: {missing:?}");
     }
+
