@@ -6,7 +6,6 @@ pub struct Image {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<[u8; 3]>,
-    /// JPEG にはアルファがないので全画素 true。
     pub opaque: Vec<bool>,
 }
 
@@ -16,7 +15,6 @@ impl Image {
     }
 }
 
-/// data URI（`data:image/png;base64,...`）を復号する。
 pub fn decode_data_uri(data_uri: &str) -> Result<Image, TbxError> {
     let (mime, b64) = split_data_uri(data_uri)?;
     let bytes = base64_decode(b64)?;
@@ -129,7 +127,6 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Image, TbxError> {
 }
 
 
-/// 全位置で IoU が最も高い 1 点を返す（置き場所の除外なし）。
 pub fn locate_hole(master: &Image, tile: &Image) -> Result<(usize, usize, f64), TbxError> {
     let (mw, mh) = (master.width, master.height);
     let (tw, th) = (tile.width, tile.height);
@@ -177,7 +174,6 @@ pub fn locate_hole(master: &Image, tile: &Image) -> Result<(usize, usize, f64), 
     }
     Ok(best)
 }
-/// 輝度だけで切ると写真の暗部（青い影や黒い物体）を穴と誤認するので、彩度の低さを主な手がかりにする。
 fn is_hole_color(px: [u8; 3], sat_threshold: i32, lum_threshold: i32) -> bool {
     let r = px[0] as i32;
     let g = px[1] as i32;
@@ -189,7 +185,6 @@ fn is_hole_color(px: [u8; 3], sat_threshold: i32, lum_threshold: i32) -> bool {
     sat <= sat_threshold && lum <= lum_threshold
 }
 
-/// 閾値は固定せず、master 全体の彩度・輝度の下位 5% 点から決める（画像ごとに色づかいが変わるため）。
 fn hole_thresholds(master: &Image) -> (i32, i32) {
     let mut hist = [0u32; 256];
     let mut lum_hist = [0u32; 256];
@@ -216,13 +211,11 @@ fn hole_thresholds(master: &Image) -> (i32, i32) {
         }
         255
     };
-    // 輝度は下位 5% より少し広めに取る（穴の縁が明るい場合に備える）。
     let sat = pick(&hist) + 20;
     let lum = pick(&lum_hist) + 10;
     (sat, lum.min(255))
 }
 
-/// tile を `scale` 倍に拡大した作業用マスク。
 struct ScaledTile {
     width: usize,
     height: usize,
@@ -272,7 +265,6 @@ fn luminance(px: [u8; 3]) -> f64 {
     (299.0 * px[0] as f64 + 587.0 * px[1] as f64 + 114.0 * px[2] as f64) / 1000.0
 }
 
-/// 指定位置でのマスク付き NCC。
 fn ncc_at(master_lum: &[f64], mw: usize, t: &ScaledTile, dx: usize, dy: usize) -> Option<f64> {
     let n = t.samples.len() as f64;
     let mut m_sum = 0.0;
@@ -292,9 +284,6 @@ fn ncc_at(master_lum: &[f64], mw: usize, t: &ScaledTile, dx: usize, dy: usize) -
     Some((cross - n * m_mean * t.mean) / (m_var.sqrt() * t.var.sqrt()))
 }
 
-/// 正規化相互相関で穴の候補を返す（`(x, y, ncc)`、位置は穴の左上の master 座標）。
-///
-/// `scale` は穴の枠が tile より大きい場合に備える。
 pub fn ncc_candidates(
     master: &Image,
     tile: &Image,
@@ -312,7 +301,6 @@ pub fn ncc_candidates(
     let max_dx = mw - t.width;
     let max_dy = mh - t.height;
 
-    // 粗く 2px 刻みで探し、最良の周辺を 1px で詰める（全 1px 走査は遅い）。
     let mut coarse: Vec<(usize, usize, f64)> = Vec::new();
     for dy in (0..=max_dy).step_by(2) {
         for dx in (0..=max_dx).step_by(2) {
@@ -353,7 +341,6 @@ pub fn ncc_candidates(
     Ok(out)
 }
 
-/// IoU・重み付きスコア・NCC の 3 系統を統合した候補を返す（`live_ticket_for` の本体）。
 pub fn merged_candidates(
     master: &Image,
     tile: &Image,
@@ -372,7 +359,6 @@ pub fn merged_candidates(
         }
         out.push((dx, dy, score));
     };
-    // 順位付けが外れたときに別の見方で拾えるよう 3 系統を混ぜる。
     if let Ok(list) = ranked_by_ncc(master, tile, tile_x, tile_y, per_source * 2, per_source) {
         for (dx, dy, s) in list {
             push(dx, dy, s, &mut out);
@@ -399,7 +385,6 @@ pub fn merged_candidates(
     Ok(out)
 }
 
-/// 盤面上の暗いパズル形の領域を連結成分ごとに列挙し、NCC で順位付けして返す。
 pub fn component_candidates(
     master: &Image,
     tile: &Image,
@@ -407,7 +392,6 @@ pub fn component_candidates(
     tile_y: i64,
     limit: usize,
 ) -> Result<Vec<(i64, i64, f64)>, TbxError> {
-    // IoU では正解の穴とダミーの差が小さいので、最終順位は NCC で決める。
     let ranked = component_candidates_by_iou(master, tile, tile_x, tile_y, limit * 2)?;
     let master_lum: Vec<f64> = master.pixels.iter().map(|&p| luminance(p)).collect();
     let scaled = ScaledTile::build(tile, 1.0)?;
@@ -429,7 +413,6 @@ pub fn component_candidates(
     Ok(with_ncc)
 }
 
-/// IoU だけで並べた候補（内部用）。
 fn component_candidates_by_iou(
     master: &Image,
     tile: &Image,
@@ -456,7 +439,6 @@ fn component_candidates_by_iou(
         return Err(TbxError::Other("tile に不透明画素がありません".into()));
     }
 
-    // 連結成分（4 近傍）。
     let mut seen = vec![false; mw * mh];
     let mut boxes: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
     for start in 0..mw * mh {
@@ -493,7 +475,6 @@ fn component_candidates_by_iou(
         boxes.push((count, x0, y0, x1, y1));
     }
 
-    // tile と同程度の大きさ・正方形に近い領域だけ残す。
     let bw_min = (tw as f64 * 0.6) as usize;
     let bw_max = (tw as f64 * 1.6) as usize;
     let bh_min = (th as f64 * 0.6) as usize;
@@ -511,7 +492,6 @@ fn component_candidates_by_iou(
         if area < area_min || area > area_max {
             continue;
         }
-        // 領域の左上を起点に、数 px の範囲で IoU が最大になる位置を選ぶ。
         let mut best = (x0, y0, 0.0f64);
         for dy in y0.saturating_sub(4)..=(y0 + 4).min(mh.saturating_sub(th)) {
             for dx in x0.saturating_sub(4)..=(x1.min(mw.saturating_sub(tw)) + 2) {
@@ -557,21 +537,16 @@ fn component_candidates_by_iou(
     Ok(out)
 }
 
-/// 穴とみなす彩度の上限（固定値）。
 pub const HOLE_SAT_MAX: i32 = 90;
-/// 穴とみなす輝度の上限（固定値）。
 pub const HOLE_LUM_MAX: i32 = 125;
 
-/// 1 つの候補位置の特徴量。
 pub struct CandidateFeatures {
-    /// tile を重ねたときの NCC（-1〜1）。
     pub ncc: f64,
     pub mean_lum: f64,
     pub std_lum: f64,
     pub area_ratio: f64,
 }
 
-/// 位置 `(hx, hy)` に穴があると仮定したときの特徴量を返す。
 pub fn candidate_features(
     master: &Image,
     tile: &Image,
@@ -663,14 +638,12 @@ pub fn candidate_features(
     }
 }
 
-/// 生の候補（`hx, hy` は master 座標の穴の左上）。
 pub struct RawCandidate {
     pub hx: i64,
     pub hy: i64,
     pub iou: f64,
 }
 
-/// パズル形の暗い領域を全列挙する（除外・並べ替えなし）。
 pub fn component_candidates_raw(
     master: &Image,
     tile: &Image,
@@ -729,7 +702,6 @@ pub fn component_candidates_raw(
         {
             continue;
         }
-        // 領域の左上付近で IoU 最大の位置を選ぶ。
         let mut best = (x0, y0, 0.0f64);
         for dy in y0.saturating_sub(4)..=(y0 + 4).min(mh.saturating_sub(th)) {
             for dx in x0.saturating_sub(4)..=(x0 + 6).min(mw.saturating_sub(tw)) {
@@ -768,10 +740,7 @@ pub fn component_candidates_raw(
     Ok(out)
 }
 
-/// 穴らしさを `w = (1 - sat/255) * (1 - lum/255)` の平均で連続値採点し、局所最大を返す。
-///
-/// 二値マスクの連結成分だと背景の暗部と穴がつながり、正解が候補に出ない。
-/// 戻り値は `(delta_x, delta_y, score)`。
+/// 穴らしさを `w = (1 - sat/255) * (1 - lum/255)` の平均で採点し、局所最大を返す。
 pub fn weighted_candidates(
     master: &Image,
     tile: &Image,
@@ -807,7 +776,6 @@ pub fn weighted_candidates(
     if opaque.is_empty() {
         return Err(TbxError::Other("tile に不透明画素がありません".into()));
     }
-    // 全ての位置でスコアを出す（2px 刻み）。
     let mut scores: Vec<(usize, usize, f64)> = Vec::new();
     let max_dx = mw - tw;
     let max_dy = mh - th;
@@ -847,9 +815,6 @@ pub fn weighted_candidates(
     Ok(out)
 }
 
-/// 盤面上の暗いパズル形の領域を列挙し、置き場所の近傍だけ除いて返す。
-///
-/// 受理されるのは初期位置から tile の 1 辺以上離れた領域だけなので、順位付けより再現率を優先する。
 pub fn region_candidates(
     master: &Image,
     tile: &Image,
@@ -864,7 +829,6 @@ pub fn region_candidates(
             "tile が master より大きいため位置を求められません".into(),
         ));
     }
-    // 緩めの閾値で暗部を取り、穴の内部が欠けないようにする。
     let mut mask = vec![false; mw * mh];
     for y in 0..mh {
         for x in 0..mw {
@@ -922,11 +886,9 @@ pub fn region_candidates(
     let mut out: Vec<(i64, i64, f64)> = Vec::new();
     for (_, x0, y0, x1, y1) in boxes {
         let (bw, bh) = (x1 + 1 - x0, y1 + 1 - y0);
-        // 小さすぎる領域（背景の影）は捨てる。
         if bw < (tw as f64 * 0.4) as usize || bh < (th as f64 * 0.4) as usize {
             continue;
         }
-        // 領域の左上付近で IoU が最大になる位置へ寄せる。
         let mut best = (x0, y0, 0.0f64);
         let lo_x = x0.saturating_sub(8);
         let hi_x = (x0 + 8).min(mw.saturating_sub(tw));
@@ -973,9 +935,7 @@ pub fn region_candidates(
 }
 
 
-/// 位置の候補（重み付きスコアの局所最大）を、倍率 0.92〜1.12・±4 px を探索した NCC で並べ替える。
-///
-/// 「穴は暗い」とは限らず暗さ・彩度の単独指標では半分程度しか当たらないため、tile との相関で順位を決める。
+/// 候補を倍率 0.92〜1.12・±4 px の NCC で並べ替える。
 pub fn ranked_by_ncc(
     master: &Image,
     tile: &Image,
@@ -986,7 +946,6 @@ pub fn ranked_by_ncc(
 ) -> Result<Vec<(i64, i64, f64)>, TbxError> {
     let positions = weighted_candidates(master, tile, tile_x, tile_y, peaks)?;
     let master_lum: Vec<f64> = master.pixels.iter().map(|&p| luminance(p)).collect();
-    // 倍率ごとに `ScaledTile` を作り直すのは重いので、先に全部作る。
     let scales = [0.92f64, 0.96, 1.00, 1.04, 1.08, 1.12];
     let mut scaled: Vec<ScaledTile> = Vec::new();
     for s in scales {
@@ -1035,14 +994,12 @@ pub fn ranked_by_ncc(
     Ok(scored)
 }
 
-/// 穴マスクの統計。
 pub struct MaskStats {
     pub hole_px: usize,
     pub sat_thr: i32,
     pub lum_thr: i32,
 }
 
-/// master の穴マスクの統計を返す（診断用）。
 pub fn mask_stats(master: &Image) -> MaskStats {
     let (sat_thr, lum_thr) = hole_thresholds(master);
     let mut hole_px = 0usize;
@@ -1060,7 +1017,6 @@ pub fn mask_stats(master: &Image) -> MaskStats {
     }
 }
 
-/// 穴マスクの最大連結領域の外接矩形を返す（診断用、`(画素数, x0, y0, x1, y1)`）。
 pub fn largest_hole_bbox(master: &Image) -> Option<(usize, usize, usize, usize, usize)> {
     let (sat_thr, lum_thr) = hole_thresholds(master);
     let (mw, mh) = (master.width, master.height);
@@ -1111,8 +1067,6 @@ pub fn largest_hole_bbox(master: &Image) -> Option<(usize, usize, usize, usize, 
 }
 
 /// 位置ごとの IoU を全数計算し、上位候補を返す（置き場所の近傍は除く）。
-///
-/// 戻り値の `delta` は tile の現在位置からの差。
 pub fn candidates(
     master: &Image,
     tile: &Image,
@@ -1194,7 +1148,6 @@ pub fn candidates(
     Ok(out)
 }
 
-/// 最良の 1 つを返す（`(delta_x, delta_y)`）。
 pub fn solve(master: &Image, tile: &Image, tile_x: i64, tile_y: i64) -> Result<(i64, i64), TbxError> {
     let c = candidates(master, tile, tile_x, tile_y, 1)?;
     let (dx, dy, _) = *c
@@ -1204,9 +1157,7 @@ pub fn solve(master: &Image, tile: &Image, tile_x: i64, tile_y: i64) -> Result<(
 }
 
 
-/// `getslide` が課題を返すかだけを確かめる（`doctor` 用・副作用なし）。
-///
-/// 試行回数を消費しないよう `checkslide` は送らない。
+/// `getslide` が課題を返すかだけを確かめる（`checkslide` は送らない）。
 pub async fn probe_getslide() -> Result<(), TbxError> {
     const ORIGIN: &str = "https://www.terabox.com";
     let http = crate::http::client_builder()?
@@ -1239,30 +1190,23 @@ pub async fn probe_getslide() -> Result<(), TbxError> {
     Ok(())
 }
 
-/// ブラウザセッションを指定せずにチケットを 1 つ取る。
-///
-/// `browserid` が無いとログイン側と結び付かず門が開かないので、ログインと組み合わせるときは `live_ticket_for` を使う。
+/// ブラウザセッションを指定せずにチケットを 1 つ取る。`browserid` が無いとログイン側と結び付かない。
 pub async fn live_ticket() -> Result<(String, i64), TbxError> {
     live_ticket_for("").await
 }
 
-/// 指定した `browserid` と同じセッションでチケットを取る。
-///
-/// Cookie と `devuid` / `cuid` に同じ値を載せないと、チケットを付けてもログインの Captcha 門は開かない。
+/// 指定した `browserid` と同じセッションでチケットを取る。Cookie と `devuid` / `cuid` に同じ値を載せる必要がある。
 pub async fn live_ticket_for(browserid: &str) -> Result<(String, i64), TbxError> {
     let (token, expire, _cookie) = live_ticket_for_with_relation(browserid, "").await?;
     Ok((token, expire))
 }
 
-/// 指定した `browserid` と同じセッションでチケットを取る（`relation_logid` 付き）。
-///
-/// 戻り値の 3 番目は `checkslide` が返した `Set-Cookie: captcha_ticket`。ブラウザは Cookie を自動で持ち回るため、ログインへ渡す必要がある。
+/// 同じセッションでチケットを取り、`captcha_ticket` の Cookie 値も返す。
 pub async fn live_ticket_for_with_relation(
     browserid: &str,
     relation: &str,
 ) -> Result<(String, i64, Option<String>), TbxError> {
     const ORIGIN: &str = "https://www.terabox.com";
-    // `relation_logid` は getslide に渡しても受理率が変わらないため現状は未使用。
     let _ = relation;
     let mut headers = reqwest::header::HeaderMap::new();
     let referer = reqwest::header::HeaderValue::from_static("https://www.terabox.com/anticapt");
@@ -1321,7 +1265,6 @@ pub async fn live_ticket_for_with_relation(
             .body(body)
             .send()
             .await?;
-        // `checkslide` は `Set-Cookie: captcha_ticket=...` を返す。
         let slide_cookie = resp
             .headers()
             .get_all(reqwest::header::SET_COOKIE)

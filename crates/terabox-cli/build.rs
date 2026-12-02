@@ -1,5 +1,4 @@
-// `rustc-link-arg` は rlib の依存から最終バイナリへ伝播しない。DLL 未導入でも
-// 起動できるよう遅延ロードをここでも発行する。
+// `rustc-link-arg` は rlib の依存から最終バイナリへ伝播しないため、ここでも遅延ロードを発行する。
 fn main() {
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

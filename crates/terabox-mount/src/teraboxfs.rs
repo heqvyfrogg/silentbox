@@ -1,5 +1,4 @@
 //! WinFsp バックエンド（`winfsp` 0.13 / WinFsp 2.1）。
-//! 一覧・メタ・読み書き・削除・改名・フォルダ作成を `RemoteFs` 経由で提供する。
 
 #[cfg(all(windows, feature = "winfsp-backend"))]
 mod imp {
@@ -20,7 +19,6 @@ mod imp {
     const ATTR_DIRECTORY: u32 = 0x10;
     const ATTR_NORMAL: u32 = 0x80;
 
-    /// 1 回の読み出しで返す上限。
     const MAX_READ: usize = 1 << 20;
 
     fn to_path(name: &U16CStr) -> String {
@@ -31,7 +29,6 @@ mod imp {
         runtime::handle().block_on(fut)
     }
 
-    /// FILETIME（1601-01-01 起点 100ns 単位）へ変換する。
     fn filetime_from_epoch(secs: i64) -> u64 {
         const EPOCH_DIFF: u64 = 116_444_736_000_000_000;
         if secs <= 0 {
@@ -51,13 +48,10 @@ mod imp {
         info.change_time = stamp;
     }
 
-    /// 開いているハンドル。書き込みはメモリに溜め、`flush` / `cleanup` で送る。
     pub struct FsHandle {
         path: String,
         is_dir: bool,
-        /// 書き込み途中の内容。`None` は「変更なし」。
         pending: std::sync::Mutex<Option<Vec<u8>>>,
-        /// 次に途中送信する長さ。全体置換しかないため倍々に伸ばす。
         next_spill: std::sync::Mutex<Option<usize>>,
     }
 
@@ -71,7 +65,6 @@ mod imp {
             }
         }
 
-        /// 次に途中送信すべき長さを返し、閾値を倍へ進める。
         fn take_spill_threshold(&self, base: usize) -> usize {
             let mut guard = self.next_spill.lock().unwrap_or_else(|e| e.into_inner());
             let current = guard.unwrap_or(base);
@@ -85,13 +78,11 @@ mod imp {
             guard.clone()
         }
 
-        /// 溜めている書き込みの長さ（全体 clone を避ける）。
         fn dirty_len(&self) -> usize {
             let guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             guard.as_ref().map(|v| v.len()).unwrap_or(0)
         }
 
-        /// 書き込みを溜める。`offset` が現在長より先なら 0 で埋める。
         fn buffer_write(&self, offset: u64, data: &[u8], append: bool) {
             let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let buf = guard.get_or_insert_with(Vec::new);
@@ -107,14 +98,11 @@ mod imp {
         }
     }
 
-    /// 書き込みを溜めてから送る閾値の既定値（8 MiB）。
     const DEFAULT_WRITE_BUFFER: usize = 8 * 1024 * 1024;
 
-    /// ファイルシステム本体。
     pub struct TeraBoxFsContext {
         fs: Arc<dyn terabox_core::vfs::RemoteFs + Send + Sync>,
         usage: Option<Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync>>,
-        /// 書き込みを溜めてから送る閾値（バイト）。0 なら毎回送る。
         write_buffer: usize,
     }
 
@@ -154,7 +142,6 @@ mod imp {
         }
 
         fn close(&self, context: Self::FileContext) {
-            // 閉じる直前に未送信の書き込みを流す（失敗はログのみ）。
             let _ = self.persist(&context);
         }
 
@@ -167,7 +154,6 @@ mod imp {
                 .map_err(|_| FspError::IO(ErrorKind::Other))?
                 .ok_or(FspError::IO(ErrorKind::NotFound))?;
             fill_info(file_info, &meta);
-            // 未送信の書き込みがあれば、その長さを見せる。
             if let Some(buf) = context.dirty_bytes() {
                 file_info.file_size = buf.len() as u64;
                 file_info.allocation_size = buf.len() as u64;
@@ -179,7 +165,6 @@ mod imp {
             &self,
             out_volume_info: &mut winfsp::filesystem::VolumeInfo,
         ) -> winfsp::Result<()> {
-            // 実際の容量を取る。取れなければ 0（推測値を表示しない）。
             let usage = self.usage.as_ref().and_then(|f| f());
             match usage {
                 Some((total, free)) => {
@@ -254,8 +239,7 @@ mod imp {
             _extra_buffer: Option<&[u8]>,
             file_info: &mut FileInfo,
         ) -> winfsp::Result<()> {
-            // 既定実装は `STATUS_INVALID_DEVICE_REQUEST` を返すため、
-            // これが無いと `WriteAllText` の上書きが「Incorrect function」で失敗する。
+// 既定実装の `STATUS_INVALID_DEVICE_REQUEST` だと `WriteAllText` の上書きが失敗する。
             {
                 let mut guard = context
                     .pending
@@ -280,7 +264,6 @@ mod imp {
                 return Ok(0);
             }
 
-            // 未送信の書き込みを優先して返す（直後の read で古い内容を見せない）。
             if let Some(buf) = context.dirty_bytes() {
                 let start = (offset as usize).min(buf.len());
                 let end = (start + want as usize).min(buf.len());
@@ -298,7 +281,6 @@ mod imp {
             };
             let n = data.len().min(buffer.len());
             buffer[..n].copy_from_slice(&data[..n]);
-            // 読み出しの終端は 0 バイトで示す。
             Ok(n as u32)
         }
 
@@ -311,13 +293,9 @@ mod imp {
             _constrained_io: bool,
             file_info: &mut FileInfo,
         ) -> winfsp::Result<u32> {
-            // バッファへ溜めるだけ。全体置換しかないため、途中送信は転送量が
-            // 二乗に増える。`flush` は失敗を返せる確定点なのでそこで送る。
             context.buffer_write(offset, buffer, write_to_eof);
             let len = context.dirty_len();
 
-            // 巨大ファイルでメモリを圧迫しないよう、閾値を超えたら途中送信する。
-            // 閾値は倍々に伸ばすので再送は log2 回で済む。
             let spill_at = if self.write_buffer == 0 {
                 0
             } else {
@@ -359,8 +337,7 @@ mod imp {
             if is_dir {
                 block_on(self.fs.create_dir(&path)).map_err(|_| FspError::IO(ErrorKind::Other))?;
             }
-            // ファイルは書き込みが来たとき（flush / cleanup）に作る。
-            // ここで空ファイルを送ると、`/api/create` が同名を上書きしないため別名が増える。
+// ファイルは書き込み時に作る。空ファイルを送ると `/api/create` が別名を作る。
             Ok(FsHandle::new(path, is_dir))
         }
 
@@ -373,7 +350,6 @@ mod imp {
             // `del` は `set_delete` を呼ばず、`cleanup` に削除フラグを立てて来る。
             if flags & winfsp::constants::FspCleanupFlags::FspCleanupDelete as u32 != 0 {
                 if let Err(e) = block_on(self.fs.delete(&context.path)) {
-                    // `cleanup` は失敗を返せない。ログだけ残す。
                     eprintln!("[cleanup] {} の削除に失敗しました: {e}", context.path);
                 }
                 return;
@@ -402,7 +378,6 @@ mod imp {
             _replace_if_exists: bool,
         ) -> winfsp::Result<()> {
             let to = to_path(new_file_name);
-            // 未送信の内容があれば、先に現在のパスへ確定させる。
             self.persist(context)?;
             block_on(self.fs.rename(&context.path, &to))
                 .map_err(|_| FspError::IO(ErrorKind::Other))?;
@@ -416,7 +391,6 @@ mod imp {
             _set_allocation_size: bool,
             file_info: &mut FileInfo,
         ) -> winfsp::Result<()> {
-            // メモリ上のバッファを伸縮しておく（送信は flush 時）。
             if let Some(mut buf) = context.dirty_bytes() {
                 buf.resize(new_size as usize, 0);
                 let mut guard = context
@@ -444,7 +418,6 @@ mod imp {
     }
 
     impl TeraBoxFsContext {
-        /// 溜めた書き込みをサーバへ送る。成否にかかわらずバッファは捨てる。
         fn persist(&self, handle: &FsHandle) -> winfsp::Result<()> {
             let Some(buf) = handle.dirty_bytes() else {
                 return Ok(());
@@ -463,15 +436,13 @@ mod imp {
                     started.elapsed().as_micros()
                 );
             }
-            // 失敗してもバッファは捨てる。残すと同じ内容を送り続ける。
+// 失敗してもバッファは捨てる（残すと同じ内容を送り続ける）。
             let mut guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
             *guard = None;
 
             match result {
                 Ok(()) => Ok(()),
                 Err(e) => {
-                    // 呼び出し元（エクスプローラ）に失敗を返す。ここで握り潰すと
-                    // 書き込みが成功したように見えてデータが消える。
                     eprintln!("[persist] {} の送信に失敗しました: {e}", handle.path);
                     Err(FspError::IO(ErrorKind::Other))
                 }
@@ -479,12 +450,10 @@ mod imp {
         }
     }
 
-    /// WinFsp でマウントする。Ctrl+C まで戻らない。
     pub async fn mount_with_winfsp(session: Session, drive: &str) -> anyhow::Result<()> {
         crate::teraboxfs::mount_with_winfsp_tuned(session, drive, crate::MountTuning::default()).await
     }
 
-    /// 調整値を指定して WinFsp でマウントする。
     pub async fn mount_with_winfsp_tuned(
         session: Session,
         drive: &str,
@@ -507,7 +476,6 @@ mod imp {
         .await
     }
 
-    /// 任意の `RemoteFs` を WinFsp でマウントする（暗号化層を差し込むときに使う）。
     pub async fn mount_with_fs(
         fs: Arc<dyn terabox_core::vfs::RemoteFs + Send + Sync>,
         drive: &str,
@@ -551,7 +519,6 @@ mod imp {
             )
         })?;
 
-        // `FineGuard` を明示して、`CoarseGuard` 版との曖昧さを解消する。
         let mut host: FileSystemHost<TeraBoxFsContext, winfsp::host::FineGuard> =
             FileSystemHost::new(params, TeraBoxFsContext { fs, usage, write_buffer })
                 .map_err(|e| anyhow::anyhow!("WinFsp ホストを作れませんでした: {e}"))?;
@@ -560,7 +527,6 @@ mod imp {
             .map_err(|e| anyhow::anyhow!("{drive} をマウントできませんでした: {e}"))?;
         println!("{drive} に TeraBox をマウントしました。Ctrl+C で終了します。");
 
-        // 読み出しは HTTP 待ちが支配的なので並列度を上げる。
         host.start_with_threads(threads.max(1) as u32)
             .map_err(|e| anyhow::anyhow!("WinFsp を開始できませんでした: {e}"))?;
 
@@ -573,7 +539,6 @@ mod imp {
         Ok(())
     }
 
-    /// 未使用の型参照を型チェックに載せる（将来の通知実装用）。
     fn _keep(_b: DirBuffer) {}
 
 }
@@ -582,7 +547,6 @@ mod imp {
 pub use imp::{mount_with_fs, mount_with_winfsp, mount_with_winfsp_tuned};
 
 #[cfg(not(all(windows, feature = "winfsp-backend")))]
-/// WinFsp バックエンドが無効なビルド向けのスタブ。
 pub async fn mount_with_winfsp_tuned(
     _session: terabox_core::session::Session,
     _drive: &str,
@@ -594,7 +558,6 @@ pub async fn mount_with_winfsp_tuned(
 }
 
 #[cfg(not(all(windows, feature = "winfsp-backend")))]
-/// WinFsp バックエンドが無効なビルド向けのスタブ。
 pub async fn mount_with_winfsp(
     _session: terabox_core::session::Session,
     _drive: &str,

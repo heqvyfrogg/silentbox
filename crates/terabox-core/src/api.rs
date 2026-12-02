@@ -1,4 +1,4 @@
-//! TeraBox の HTTP API クライアント。実応答で確認できた範囲だけを実装する。
+//! TeraBox の HTTP API クライアント。
 
 use std::sync::Arc;
 
@@ -14,10 +14,8 @@ use crate::models::{FsEntry, ListResponse, QuotaInfo, ShareInfo};
 use crate::session::Session;
 use crate::{APP_ID_WEB, PANWEB};
 
-/// API の基底 URL。
 pub const BASE: &str = "https://www.terabox.com";
 
-/// API クライアント。セッションを 1 箇所で保持し、`jsToken` の再取得を閉じ込める。
 #[derive(Clone)]
 pub struct ApiClient {
     http: Client,
@@ -32,7 +30,6 @@ impl ApiClient {
         Self::with_base(session, BASE)
     }
 
-    /// 基底 URL を差し替えて作る（テスト用スタブ向け）。
     pub fn with_base(session: Session, base: impl Into<String>) -> Result<Self, TbxError> {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -58,7 +55,6 @@ impl ApiClient {
         })
     }
 
-    /// 現在のセッションの複製を返す。
     pub async fn session(&self) -> Session {
         self.session.lock().await.clone()
     }
@@ -81,8 +77,7 @@ impl ApiClient {
         ]
     }
 
-    /// GET して JSON を返す。HTTP エラーは `TbxError::Other` にせず、
-    /// 状態コードと本文先頭を保った業務エラーにする。
+/// GET して JSON を返す。HTTP エラーも状態コードと本文先頭を保った業務エラーにする。
     async fn get_json<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -226,7 +221,6 @@ impl ApiClient {
             ("checkfree".to_string(), "1".to_string()),
         ];
         let value: Value = self.get_json("/api/quota", params).await?;
-        // 原因を追えるよう、応答のキー名だけ DEBUG で出す。
         if tracing::enabled!(tracing::Level::DEBUG) {
             let keys: Vec<String> = value
                 .as_object()
@@ -236,12 +230,10 @@ impl ApiClient {
         }
         let mut info = QuotaInfo::default();
 
-        // `/api/quota` は total/used を素直に返すことがある。
         info.total_bytes = pick_u64(&value, &["total", "quota", "total_quota"]);
         info.used_bytes = pick_u64(&value, &["used", "used_size", "quota_used"]);
         info.free_limit_bytes = pick_u64(&value, &["free", "free_quota"]);
 
-        // 枠の内訳は `extra.init_quota_type`（例: permanent_30g_temp_994g）にある。
         if let Some(extra) = value.get("extra") {
             info.quota_type_raw = extra
                 .get("init_quota_type")
@@ -266,7 +258,6 @@ impl ApiClient {
                 .push("使用量（サーバが値を返していません）".to_string());
         }
 
-        // VIP 情報は `/api/user/getinfo` 側にあるため、単独で取りに行く。
         match self.user_info().await {
             Ok(user) => {
                 info.is_vip = pick_bool(&user, &["is_vip", "isVip", "vip"]);
@@ -293,7 +284,6 @@ impl ApiClient {
             }
         }
 
-        // 取得自体が失敗したときに「サーバが値を返していません」を重ねない。
         if info.is_vip.is_none()
             && !info
                 .unavailable
@@ -324,9 +314,7 @@ impl ApiClient {
         Ok(value)
     }
 
-    /// パスが指す項目を返す（見つからなければ `None`）。
-    ///
-    /// `list` は存在しないパスでも空配列を返すので、親を一覧して名前で探す。
+/// パスが指す項目を返す（存在しないパスは `None`。`list` は空配列を返す点に注意）。
     pub async fn entry_kind(
         &self,
         path: &str,
@@ -403,9 +391,7 @@ impl ApiClient {
         Ok(serde_json::from_value(list).unwrap_or_default())
     }
 
-    /// 共有リンクの中身を自分のアカウントへ保存する。
-    ///
-    /// `fs_ids` が空なら「共有のルート全体」を意味する。
+/// 共有リンクの中身を自分のアカウントへ保存する。`fs_ids` が空なら共有のルート全体。
     pub async fn share_transfer(
         &self,
         shorturl: &str,
@@ -426,10 +412,7 @@ impl ApiClient {
         self.post_form_json("/share/transfer", params, form).await
     }
 
-    /// ダウンロードリンク（dlink）を取得する。
-    ///
-    /// 302 の `Location` を dlink として返す。リダイレクトは追わない
-    /// （dlink 自体はホストが異なるため、呼び出し側が改めて取得する）。
+/// ダウンロードリンク（dlink）を取得する。302 の `Location` を返し、リダイレクトは追わない。
     pub async fn dlink(&self, path: &str) -> Result<String, TbxError> {
         let session = self.session().await;
         let params = vec![
@@ -482,9 +465,7 @@ impl ApiClient {
                     }));
                 }
             }
-            // この API は失敗時 `errno` ではなく `error_code` を返す（実測）。
-            // `error_code` を見ないと、403 の理由（存在しない / フォルダ /
-            // 権限なし）が「HTTP 403 と本文の生 JSON」のまま出て読みにくい。
+// 失敗時は `errno` ではなく `error_code` を返す。
             if let Some(code) = value
                 .get("error_code")
                 .and_then(|v| v.as_i64())
@@ -515,7 +496,6 @@ impl ApiClient {
         )))
     }
 
-    /// ゴミ箱の一覧。
     pub async fn recycle_list(&self, page: u32, num: u32) -> Result<Vec<FsEntry>, TbxError> {
         let params = vec![
             ("page".to_string(), page.to_string()),
@@ -541,7 +521,6 @@ impl ApiClient {
             .await
     }
 
-    /// ゴミ箱から完全削除する（`fidlist` は数値の配列）。
     pub async fn recycle_delete(&self, fs_ids: &[String]) -> Result<Value, TbxError> {
         let form = vec![(
             "fidlist".to_string(),
@@ -558,7 +537,6 @@ impl ApiClient {
             .await
     }
 
-    /// 削除（ゴミ箱へ移動）。
     pub async fn delete(&self, paths: &[String]) -> Result<Value, TbxError> {
         let form = vec![(
             "filelist".to_string(),
@@ -575,7 +553,6 @@ impl ApiClient {
             .await
     }
 
-    /// フォルダ作成。
     pub async fn create_dir(&self, path: &str) -> Result<Value, TbxError> {
         let params = vec![
             ("a".to_string(), "commit".to_string()),
@@ -586,9 +563,7 @@ impl ApiClient {
         self.post_form_json("/api/create", params, Vec::new()).await
     }
 
-    /// 名前変更（フォルダも可）。
-    ///
-    /// `filelist` の要素はオブジェクトで、`newname` をその中へ入れる（配列 + トップレベルの `newname` は `errno 2`）。
+/// 名前変更（フォルダも可）。`filelist` の要素へ `newname` を入れる形式で送る。
     pub async fn rename_entry(&self, from: &str, new_name: &str) -> Result<Value, TbxError> {
         let form = vec![("filelist".to_string(), rename_filelist(from, new_name))];
         let params = rename_params();
@@ -596,7 +571,6 @@ impl ApiClient {
             .await
     }
 
-    /// 移動（別フォルダへ）。`dest_dir` は移動先のディレクトリ。
     pub async fn move_entry(
         &self,
         from: &str,
@@ -612,7 +586,6 @@ impl ApiClient {
             .await
     }
 
-    /// コピー（別フォルダへ複製する）。form の形は `opera=move` と同じ。
     pub async fn copy_entry(
         &self,
         from: &str,
@@ -628,7 +601,6 @@ impl ApiClient {
             .await
     }
 
-    /// 名前変更。`to_name` は新しい名前だけ（ディレクトリ移動は含まない）。
     pub async fn rename(&self, from: &str, to_name: &str) -> Result<Value, TbxError> {
         let form = vec![
             (
@@ -641,7 +613,6 @@ impl ApiClient {
             .await
     }
 
-    /// アップロードの事前登録。返る `uploadid` を分割送信で使う。
     pub async fn precreate(
         &self,
         path: &str,
@@ -665,7 +636,6 @@ impl ApiClient {
             ("target_path".to_string(), path.to_string()),
         ];
         let value: Value = self.post_form_json("/api/precreate", params, Vec::new()).await?;
-        // 重複排除の判定（`return_type`）を追えるようにする。
         if tracing::enabled!(tracing::Level::DEBUG) {
             let keys: Vec<String> = value
                 .as_object()
@@ -707,7 +677,7 @@ impl ApiClient {
             ("partoffset".to_string(), offset.to_string()),
             ("jsToken".to_string(), session.js_token.clone()),
         ];
-        // superfile2 は PCS ノードへ送る。www.terabox.com 直送りは openresty が 405 を返す。
+        // superfile2 は PCS ノードへ送る。www.terabox.com への直送りは 405 を返す。
         let host = self.upload_host().await?;
         let url = format!("https://{host}/rest/2.0/pcs/superfile2");
         let resp = self
@@ -741,7 +711,6 @@ impl ApiClient {
                 }));
             }
         }
-        // pcs 系は失敗時に `errno` ではなく `error_code` を返すことがある。
         if let Some(code) = value
             .get("error_code")
             .and_then(|v| v.as_i64())
@@ -796,7 +765,6 @@ impl ApiClient {
         Ok(host)
     }
 
-    /// 分割送信を確定する。
     pub async fn create_file(
         &self,
         path: &str,
@@ -833,8 +801,6 @@ impl ApiClient {
         Ok(value)
     }
 
-    // ---- jsToken 再取得 ----
-
     /// 何もしない。`jsToken` の自動再取得は無限ループの温床になるため、明示的な呼び出しに任せる。
     async fn maybe_refresh(&self, _origin: String) -> Result<(), TbxError> {
         Ok(())
@@ -866,14 +832,11 @@ impl ApiClient {
     }
 }
 
-/// `/api/precreate` の結果。
 #[derive(Debug, Clone)]
 pub struct PrecreateResult {
-    /// `return_type=2`（既存流用）では `None`。
     pub upload_id: Option<String>,
     /// 1=新規送信が必要, 2=既存ファイルを流用できる。
     pub return_type: i64,
-    /// 生 JSON。`info` など追加情報を捨てないため保持する。
     pub raw: Value,
 }
 
@@ -883,9 +846,7 @@ impl PrecreateResult {
     }
 }
 
-/// URL でも ID でも受け取り、`1` 始まりの共有 ID に正規化する。
-///
-/// `/s/1abcdef` のパス部分は既に `1` を含む ID なので、そのまま取り出す（先頭に足すと `11abcdef` になる）。
+/// URL でも ID でも受け取り、`1` 始まりの共有 ID に正規化する（`/s/1abcdef` の `1` は既に ID の一部）。
 pub fn normalize_shorturl(input: &str) -> String {
     let trimmed = input.trim();
     if let Some(pos) = trimmed.find("/s/") {
@@ -926,7 +887,6 @@ fn rename_filelist(from: &str, new_name: &str) -> String {
     )
 }
 
-/// `opera=move` 用の `filelist`。移動先は `dest`（ディレクトリ）。
 fn move_filelist(from: &str, dest_dir: &str, name: &str) -> String {
     format!(
         "[{{\"path\":\"{}\",\"dest\":\"{}\",\"newname\":\"{}\"}}]",
@@ -936,7 +896,6 @@ fn move_filelist(from: &str, dest_dir: &str, name: &str) -> String {
     )
 }
 
-/// `rename` / `move` の共通クエリ。
 fn rename_params() -> Vec<(String, String)> {
     vec![
         ("async".to_string(), "2".to_string()),
@@ -944,9 +903,7 @@ fn rename_params() -> Vec<(String, String)> {
     ]
 }
 
-/// `fidlist` 用に `fs_id` 群を数値の配列へ変換する（文字列配列・単体値・別キー名は通らない）。
-///
-/// 数値に解釈できない ID が混じったら失敗させる。0 や空配列を送ると「何も復元されない」のに成功して見える。
+/// `fidlist` は数値の配列で送る。数値に解釈できない ID が混ざったら失敗させる。
 fn numeric_id_array(ids: &[String]) -> Result<String, TbxError> {
     let mut parsed: Vec<String> = Vec::with_capacity(ids.len());
     for raw in ids {

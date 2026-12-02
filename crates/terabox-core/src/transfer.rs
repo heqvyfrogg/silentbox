@@ -1,6 +1,4 @@
 //! 転送エンジン（分割ダウンロード / 分割アップロード）。進捗は台帳へ逐次書き、再開時はその続きから送る。
-//!
-//! 接続の開始は時間軸へ均等分散させる。帯域制限下では同時バーストより分散した方が総量が伸びる。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +17,6 @@ use crate::error::{ApiError, TbxError};
 use crate::session::Session;
 use crate::store::{Kind, Ledger, State};
 
-/// 転送の進捗イベント。
 #[derive(Debug, Clone)]
 pub enum Progress {
     Overall {
@@ -28,7 +25,6 @@ pub enum Progress {
         bytes_per_sec: f64,
         parts: Vec<PartProgress>,
     },
-    /// 情報メッセージ（人間向け）。
     Note(String),
 }
 
@@ -42,12 +38,9 @@ pub struct PartProgress {
 
 #[derive(Debug, Clone)]
 pub struct DownloadRequest {
-    /// リモートの絶対パス。
     pub remote_path: String,
-    /// 分からなければ空。
     pub fs_id: String,
     pub local_path: PathBuf,
-    /// 不明なら `None` で、サーバ応答から決める。
     pub expected_size: Option<u64>,
     pub connections: u8,
     pub part_size: u64,
@@ -80,8 +73,7 @@ impl Downloader {
         })
     }
 
-    /// マウントの読み出しは 1 チャンクごとに `read_range` を呼ぶので、`Client` を使い回す
-    /// （毎回作るとハンドシェイクとプールの初期化が積み上がる）。
+/// マウントの読み取りは 1 チャンクごとに `read_range` を呼ぶので、`Client` を使い回す。
     pub fn with_client(session: &Session, client: Client) -> Self {
         Self {
             client,
@@ -90,7 +82,6 @@ impl Downloader {
         }
     }
 
-    /// dlink からファイルを取得する。`on_progress` は進捗のたびに呼ばれる。
     pub async fn download<F>(
         &self,
         dlink: &str,
@@ -227,7 +218,6 @@ impl Downloader {
             }
         }
 
-        // 残ったイベントを吐き切る（台帳へ反映してから完了判定する）。
         while let Ok((index, written, state)) = rx.try_recv() {
             let _ = ledger.update_part(transfer_id, index, written, state);
         }
@@ -281,7 +271,6 @@ impl Downloader {
         })
     }
 
-    /// `HEAD` もしくは `Range: bytes=0-0` でサイズを測る。
     async fn probe_size(&self, dlink: &str) -> Option<u64> {
         let resp = self
             .client
@@ -294,7 +283,6 @@ impl Downloader {
             .ok()?;
         if let Some(cr) = resp.headers().get(CONTENT_RANGE) {
             if let Ok(text) = cr.to_str() {
-                // `bytes 0-0/12345`
                 if let Some(slash) = text.rfind('/') {
                     if let Ok(n) = text[slash + 1..].trim().parse::<u64>() {
                         return Some(n);
@@ -305,7 +293,6 @@ impl Downloader {
         resp.content_length()
     }
 
-    /// 指定範囲だけをその場で取って返す（マウントの読み取りに使う）。
     pub async fn read_range(
         &self,
         dlink: &str,
@@ -411,7 +398,6 @@ fn spread_delay(count: usize) -> Vec<Duration> {
         .collect()
 }
 
-/// 1 分割を取得して出力ファイルの該当位置へ書く。
 #[allow(clippy::too_many_arguments)]
 async fn fetch_part(
     client: &Client,
@@ -492,13 +478,10 @@ async fn fetch_part(
     Ok(())
 }
 
-/// アップロード要求。
 #[derive(Debug, Clone)]
 pub struct UploadRequest {
     pub local_path: PathBuf,
-    /// 保存先ディレクトリ（`/` 始まり）。
     pub remote_dir: String,
-    /// `None` ならローカルのファイル名。
     pub remote_name: Option<String>,
     /// TeraBox の推奨は 4MiB。
     pub part_size: u64,
@@ -512,7 +495,6 @@ pub struct UploadOutcome {
     pub deduplicated: bool,
 }
 
-/// アップローダ。
 pub struct Uploader {
     api: ApiClient,
 }
@@ -522,7 +504,6 @@ impl Uploader {
         Self { api }
     }
 
-    /// 送信済みパートは台帳から飛ばす。
     pub async fn upload<F>(
         &mut self,
         req: &UploadRequest,
@@ -715,7 +696,6 @@ impl Uploader {
     }
 }
 
-/// `dir` が `/` で終わっていなくても正しく繋ぐ。
 pub fn join_remote(dir: &str, name: &str) -> String {
     let dir = dir.trim_end_matches('/');
     if dir.is_empty() {

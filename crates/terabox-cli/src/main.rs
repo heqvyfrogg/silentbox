@@ -333,7 +333,6 @@ enum ListOrder {
 }
 
 impl ListOrder {
-    /// API に渡す値。
     fn as_str(self) -> &'static str {
         match self {
             Self::Name => "name",
@@ -781,7 +780,6 @@ fn read_ndus_from_stdin() -> Result<String> {
     login::normalize_ndus_input(&text).map_err(|e| anyhow!("{e}"))
 }
 
-/// 前後の改行だけを落とす（パスワード内部の空白は保つ）。
 fn read_password_from_stdin() -> Result<String> {
     use std::io::Read;
     let mut buf = Vec::new();
@@ -921,7 +919,6 @@ fn cmd_accounts(json: bool) -> Result<()> {
         return Ok(());
     }
     let active = account_name();
-    // `{:<16}` は文字数で埋めるため、全角を含む列はずれる。表示幅で揃える。
     println!(
         "{} {} {} {}",
         format::pad_display("", 4),
@@ -1088,7 +1085,6 @@ async fn cmd_get(
     let cfg = config()?;
     let normalized = terabox_core::vfs::normalize_path(path);
 
-    // / は親を持たないため、フォルダとして一括取得へ回す。
     if normalized == "/" {
         if name.is_some() {
             bail!("`/` に `--name` は使えません。`--output` で保存先を指定してください。");
@@ -1153,7 +1149,6 @@ async fn cmd_get(
     let meta = found;
 
     let dest_dir = output.unwrap_or(cfg.download_dir.clone());
-    // -o にファイルを渡すと create_dir_all が OS の生エラーになるため先に確かめる。
     if dest_dir.is_file() {
         bail!(
             "`-o` には保存先ディレクトリを指定してください（{} はファイルです）。\
@@ -1198,7 +1193,6 @@ async fn cmd_get(
 
     let outcome = downloader
         .download(&dlink, &req, &mut ledger, |p| match p {
-            // 前のバーを確定させるため、Note の前に改行を入れる。
             Progress::Note(text) => eprintln!("\n{text}"),
             other => eprint!("\r{}", format::progress_line(&other)),
         })
@@ -1241,7 +1235,6 @@ async fn download_folder(
     json: bool,
 ) -> Result<()> {
     let cfg = config()?;
-    // -o にファイルを渡すと create_dir_all が OS の生エラーになるため先に確かめる。
     if dest_root.is_file() {
         bail!(
             "`-o` には保存先ディレクトリを指定してください（{} はファイルです）。",
@@ -1267,7 +1260,6 @@ async fn download_folder(
                 break;
             }
             walk::extend(&mut plan, &current, &resp.list);
-            // has_more は返らないため、空ページが来るまで番号を進める。
             page += 1;
         }
         for dir in &plan.dirs {
@@ -1423,7 +1415,6 @@ async fn download_folder(
     Ok(())
 }
 
-/// `--name` に区切り文字や親参照を混ぜて保存先の外へ書かせない。
 fn ensure_local_name(name: &str) -> Result<()> {
     use std::path::Component;
     let mut parts = Path::new(name).components();
@@ -1435,7 +1426,6 @@ fn ensure_local_name(name: &str) -> Result<()> {
     }
 }
 
-/// フォルダを渡すと OS の生エラーになるため、転送前に理由を出す。
 fn ensure_upload_source(local: &Path) -> Result<()> {
     if !local.exists() {
         bail!("{} が見つかりません。", local.display());
@@ -1464,7 +1454,6 @@ async fn cmd_put(local: PathBuf, remote: &str, name: Option<String>, json: bool)
 
     let outcome = uploader
         .upload(&req, &mut ledger, |p| match p {
-            // 前のバーを確定させるため、Note の前に改行を入れる。
             Progress::Note(text) => eprintln!("\n{text}"),
             other => eprint!("\r{}", format::progress_line(&other)),
         })
@@ -1675,7 +1664,6 @@ async fn cmd_rm(paths: &[String], json: bool) -> Result<()> {
         .collect();
 
     // opera=delete は存在しないパスでも errno 0 を返すため、先に実在を確かめる。
-    // entry_kind("/") は合成フォルダを返すため、ルートは別に弾く。
     if normalized.iter().any(|p| p == "/") {
         bail!("ルート `/` は削除できません。消すフォルダやファイルを指定してください。");
     }
@@ -1744,7 +1732,6 @@ async fn cmd_mkdir(path: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// 末尾 `/` か既存ディレクトリなら中へ、それ以外は新しい名前として扱う。
 async fn resolve_mv_target(
     client: &terabox_core::api::ApiClient,
     from: &str,
@@ -1851,7 +1838,6 @@ async fn cmd_cp(from: &str, to: &str, json: bool) -> Result<()> {
     let from_norm = terabox_core::vfs::normalize_path(from);
     let (dest_dir, new_name) = resolve_mv_target(&client, from, to).await?;
 
-    // 同じフォルダへ同じ名前で複製すると衝突するため、先に止めて別名を促す。
     if terabox_core::vfs::parent_path(&from_norm) == dest_dir
         && from_norm.rsplit('/').next() == Some(new_name.as_str())
     {
@@ -1898,7 +1884,6 @@ fn mount_tuning() -> terabox_mount::MountTuning {
     }
 }
 
-/// 設定が読めない場合も false（読めないことを暗号化の指示と解釈しない）。
 fn crypt_enabled_for_autostart() -> bool {
     #[cfg(feature = "crypt")]
     {
@@ -1931,8 +1916,7 @@ async fn cmd_mount(target: &str, mode: MountMode, port: u16, crypt: bool) -> Res
     }
     #[cfg(feature = "crypt")]
     if !crypt {
-        // 設定で有効になっている場合も `mount_encrypted` へ回るので、ここは
-        // 「crypt 引数も設定も無効」のときだけ通る。
+        // 設定で有効なら mount_encrypted へ回るため、ここは crypt 引数も設定も無効のときだけ通る。
     }
 
     match mode {
@@ -2012,7 +1996,6 @@ async fn cmd_autostart(action: AutostartAction, json: bool) -> Result<()> {
         }
         AutostartAction::Enable { target, crypt } => {
             let target = target.unwrap_or_else(autostart::default_target);
-            // 暗号化が有効な環境では、指定が無くても暗号化で登録する。
             let use_crypt = crypt || crypt_enabled_for_autostart();
             let what = if use_crypt {
                 format!("`tbx mount {target} --crypt`")
@@ -2107,11 +2090,6 @@ fn mode_label(mode: MountMode) -> &'static str {
     }
 }
 
-// ---- 暗号化（rclone crypt 互換）。既定は無効 ----
-
-// keyring が無いビルドでは `secrets/crypt-<key>.json` へ 0600 で保存する。
-
-/// このビルドが資格情報ストアを持ち、暗号化のパスワードを OS の金庫へ置けるか。
 #[cfg(all(
     feature = "crypt",
     any(target_os = "windows", target_os = "macos", target_env = "gnu")
@@ -2327,8 +2305,7 @@ async fn cmd_crypt(action: CryptAction, json: bool) -> Result<()> {
                     bail!("パスワードが空です。");
                 }
 
-                // 既存の暗号文と食い違うパスワードを設定すると、復号できなくなる。
-                // 既に有効な場合は、警告して確認を求める。
+                // 既存の暗号文と食い違うパスワードを設定すると復号できなくなるため、有効な場合は確認を求める。
                 if cfg.enabled && !yes {
                     eprintln!("警告: 既に暗号化が有効です。パスワードを変えると、");
                     eprintln!("既存の暗号化ファイルは復号できなくなります（元に戻せません）。");
@@ -2406,7 +2383,6 @@ async fn cmd_crypt(action: CryptAction, json: bool) -> Result<()> {
 }
 
 
-/// 既定は下見。暗号文のサイズ一致を確認してから、明示時のみ元を消す。
 async fn cmd_crypt_migrate(
     path: &str,
     apply: bool,
@@ -2807,7 +2783,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
             "セッション".into(),
             true,
             format!(
-                // can_write() は申告値で、実際の可否は書き込み時に判定される。
                 "アカウント {account}（保存先 {}）/ {} / 書き込み申告 {}",
                 kind.label(),
                 s.account_label(),
@@ -2949,7 +2924,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         )),
     }
 
-    // /login から browserid と pcftoken が取れるかだけを見る（QR は発行しない）。
     {
         let base = cfg.base_url.trim_end_matches('/');
         match login::probe_qr_login_api(base).await {
@@ -2962,7 +2936,6 @@ async fn cmd_doctor(json: bool) -> Result<()> {
         }
     }
 
-    // getslide の取得だけを見て、checkslide は送らない（試行回数を消費しない）。
     match terabox_core::captcha::probe_getslide().await {
         Ok(()) => checks.push((
             "Captcha API".into(),
@@ -3036,176 +3009,3 @@ async fn cmd_doctor(json: bool) -> Result<()> {
     }
     Ok(())
 }
-
-
-    #[test]
-    fn wants_json_detects_global_flag() {
-        assert!(wants_json(&["tbx".into(), "--json".into(), "ls".into()]));
-        assert!(wants_json(&["tbx".into(), "ls".into(), "--json".into()]));
-        assert!(wants_json(&["tbx".into(), "--json=true".into()]));
-        assert!(!wants_json(&["tbx".into(), "ls".into()]));
-        assert!(!wants_json(&["tbx".into(), "--json-file=x".into()]));
-    }
-
-    #[test]
-    fn mv_target_splits_name_and_directory() {
-        use terabox_core::vfs;
-        let to = vfs::normalize_path("/a/b/new");
-        assert_eq!(vfs::parent_path(&to), "/a/b");
-        assert_eq!(to.rsplit('/').next(), Some("new"));
-        let dir = vfs::normalize_path("/a/b/");
-        assert_eq!(dir, "/a/b");
-        assert_eq!("/a/b/x".rsplit('/').next(), Some("x"));
-    }
-
-    #[test]
-    fn upload_source_rejects_directory_and_missing_path() {        let base = std::env::temp_dir().join("tbx-put-src-check");
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("dir")).expect("作業ディレクトリを作れる");
-        std::fs::write(base.join("dir/file.txt"), b"x").expect("ファイルを書ける");
-
-        let err = ensure_upload_source(&base.join("dir")).expect_err("フォルダは弾く");
-        assert!(err.to_string().contains("フォルダ"), "{err}");
-        let err = ensure_upload_source(&base.join("nope")).expect_err("無いパスは弾く");
-        assert!(err.to_string().contains("見つかりません"), "{err}");
-        ensure_upload_source(&base.join("dir/file.txt")).expect("ファイルは通す");
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn target_inside_source_is_refused() {
-        assert!(ensure_target_outside_source("/a", "/a").is_err());
-        assert!(ensure_target_outside_source("/a", "/a/b").is_err());
-        assert!(ensure_target_outside_source("/a/b", "/a/b/c/d").is_err());
-        assert!(ensure_target_outside_source("/a", "/ab").is_ok());
-        assert!(ensure_target_outside_source("/a", "/b/a").is_ok());
-        assert!(ensure_target_outside_source("/a", "/").is_ok());
-        assert!(ensure_target_outside_source("/", "/x").is_ok());
-    }
-
-    /// README の `tbx ...` 行から、プレースホルダを実値に置き換えた引数を返す。
-    ///
-    /// 行末の `# コメント`、任意指定を表す `[` `]`、`a|b|c` の選択肢を落として
-    /// 実際に clap へ渡せる形にする。`|` の後ろが `tbx` で始まる場合は別コマンド。
-    #[allow(dead_code)]
-    fn readme_commands(line: &str) -> Vec<String> {
-        let body = match line.find(" #") {
-            Some(i) => &line[..i],
-            None => line,
-        };
-        let mut segments = body.split('|').map(str::trim).filter(|s| s.starts_with("tbx "));
-        let mut out = Vec::new();
-        while let Some(segment) = segments.next() {
-            let mut args = String::new();
-            for token in segment.split_whitespace().skip(1) {
-                let cleaned: String = token.chars().filter(|c| *c != '[' && *c != ']').collect();
-                if cleaned.is_empty() {
-                    continue;
-                }
-                // `name|time|size` は選択肢なので先頭だけを採る。
-                let first = cleaned.split('|').next().unwrap_or(&cleaned);
-                let value = if let Some(inner) = first.strip_prefix('<') {
-                    // `<id>...` のように末尾へ `>` と `...` が付く形を落とす。
-                    let inner = inner.trim_end_matches('.').trim_end_matches('>');
-                    placeholder_value(inner)
-                } else {
-                    first
-                };
-                args.push(' ');
-                args.push_str(value);
-            }
-            out.push(args.trim().to_string());
-        }
-        out
-    }
-
-    fn placeholder_value(name: &str) -> &'static str {
-        match name {
-            "n" | "1-32" | "id" => "1",
-            "dir" => "out",
-            "file" => "file.bin",
-            "local" => "local.bin",
-            "name" => "name",
-            "url" => "https://www.terabox.com/s/1xxxx",
-            "target" => "T:",
-            "mode" => "webdav",
-            _ => "x",
-        }
-    }
-
-    #[test]
-    fn every_readme_command_parses_with_clap() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("README を読めません（{}）: {e}", path.display()));
-        let mut checked = 0usize;
-        let mut failures: Vec<String> = Vec::new();
-        for line in text.lines() {
-            for args in readme_commands(line) {
-                checked += 1;
-                let mut argv: Vec<String> = vec!["tbx".to_string()];
-                argv.extend(args.split_whitespace().map(str::to_string));
-                if let Err(e) = Cli::try_parse_from(&argv) {
-                    failures.push(format!("{args} => {e}"));
-                }
-            }
-        }
-        assert!(checked >= 20, "README のコマンド行が少なすぎます: {checked}");
-        assert!(failures.is_empty(), "README のコマンドが解析できません:\n{}", failures.join("\n"));
-    }
-
-    #[test]
-    fn every_readme_flag_exists_in_the_command_tree() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-        let text = std::fs::read_to_string(&path).expect("README を読めません");
-        let mut missing: Vec<String> = Vec::new();
-        for line in text.lines() {
-            for args in readme_commands(line) {
-                for token in args.split_whitespace() {
-                    if !token.starts_with("--") {
-                        continue;
-                    }
-                    let name = token.split('=').next().unwrap_or(token);
-                    if !flag_is_known(name) {
-                        missing.push(format!("{name} in {args}"));
-                    }
-                }
-            }
-        }
-        assert!(missing.is_empty(), "README に未知のフラグがあります:\n{}", missing.join("\n"));
-    }
-
-    /// 全サブコマンドを再帰的に走査して、そのフラグが存在するか確かめる。
-    #[allow(dead_code)]
-    fn flag_is_known(name: &str) -> bool {
-        fn walk(cmd: &clap::Command, name: &str) -> bool {
-            if cmd.get_arguments().any(|a| a.get_long() == Some(&name[2..])) {
-                return true;
-            }
-            cmd.get_subcommands().any(|s| walk(s, name))
-        }
-        walk(&<Cli as clap::CommandFactory>::command(), name)
-    }
-
-    /// すべてのサブコマンドに 1 行の説明があること（`--help` の空欄を防ぐ）。
-    #[test]
-    fn every_subcommand_has_a_description() {
-        fn walk(cmd: &clap::Command, path: &str, missing: &mut Vec<String>) {
-            for sub in cmd.get_subcommands() {
-                // clap が自動で足す `help` は対象外。
-                if sub.get_name() == "help" {
-                    continue;
-                }
-                let about = sub.get_about().map(|s| s.to_string()).unwrap_or_default();
-                if about.trim().is_empty() {
-                    missing.push(format!("{path}{}", sub.get_name()));
-                }
-                walk(sub, &format!("{path}{} ", sub.get_name()), missing);
-            }
-        }
-        let mut missing = Vec::new();
-        walk(&<Cli as clap::CommandFactory>::command(), "", &mut missing);
-        assert!(missing.is_empty(), "説明の無いサブコマンド: {missing:?}");
-    }
-

@@ -1,5 +1,4 @@
-//! WebDAV バックエンド。ローカルにサーバを立て、Windows は `net use` で繋ぐ。
-//! 待受は 127.0.0.1 のみ（Basic 認証が平文で流れるため外部公開しない）。
+//! WebDAV バックエンド。待受は 127.0.0.1 のみ（Basic 認証が平文で流れるため）。
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -22,20 +21,16 @@ use tokio::net::TcpListener;
 
 use crate::remote::TeraBoxFs;
 
-/// 応答本文の型。
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
-/// 1 回の読み出しで流す単位。
 const STREAM_CHUNK: u64 = 1024 * 1024;
 
-/// ローカル限定の WebDAV サーバを立て、`net use` でドライブを割り当てる。
 pub async fn serve_and_connect(session: Session, drive: &str, port: u16) -> anyhow::Result<()> {
     let api = terabox_core::api::ApiClient::new(session.clone())?;
     let fs: Arc<dyn RemoteFs + Send + Sync> = Arc::new(TeraBoxFs::new(api, session));
     serve_fs_and_connect(fs, drive, port).await
 }
 
-/// 任意の `RemoteFs` を WebDAV で公開する（暗号化層を差し込むときに使う）。
 pub async fn serve_fs_and_connect(
     fs: Arc<dyn RemoteFs + Send + Sync>,
     drive: &str,
@@ -53,8 +48,7 @@ pub async fn serve_fs_and_connect(
     println!("WebDAV サーバを http://127.0.0.1:{actual_port}/ で起動しました。");
     println!("ドライブ {drive} を割り当てます...");
 
-    // 受付ループを先に回す。`net use` は割り当て中に OPTIONS / PROPFIND を
-    // 投げ、応答が返るまで待つ（後に回すとシステムエラー 67 になる）。
+// 受付ループを先に回す（`net use` は OPTIONS / PROPFIND の応答を待つため、後だとシステムエラー 67）。
     let server = tokio::spawn(async move {
         loop {
             let (stream, _) = match listener.accept().await {
@@ -77,7 +71,6 @@ pub async fn serve_fs_and_connect(
         }
     });
 
-    // `net use` は外部プロセスを待つので、ブロッキングタスクへ逃がす。
     let drive_owned = drive.to_string();
     let connected = tokio::task::spawn_blocking(move || connect_drive(&drive_owned, actual_port))
         .await
@@ -98,7 +91,6 @@ pub async fn serve_fs_and_connect(
     Ok(())
 }
 
-/// ドライブを割り当てる。Unix では接続コマンドを実行せず案内だけ出す。
 fn connect_drive(drive: &str, port: u16) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
@@ -107,7 +99,6 @@ fn connect_drive(drive: &str, port: u16) -> anyhow::Result<()> {
             anyhow::bail!("ドライブレターの指定が不正です（例: T:）: {drive}");
         }
 
-        // 既存の割り当てがあれば先に外す（残骸で失敗するのを避ける）。
         let _ = std::process::Command::new("net")
             .args(["use", &format!("{letter}:"), "/delete", "/y"])
             .output();
@@ -159,7 +150,6 @@ fn disconnect_drive(drive: &str) {
     }
 }
 
-/// 1 リクエストを処理する。本文の型を総称にし、実サーバとテストで共用する。
 pub async fn handle<B>(fs: Arc<dyn RemoteFs + Send + Sync>, req: Request<B>) -> Result<Response<Body>, Infallible>
 where
     B: HttpBody<Data = Bytes> + Send + 'static,
@@ -167,7 +157,6 @@ where
 {
     let method = req.method().clone();
     let path = percent_decode(req.uri().path());
-    // ログ用にヘッダを先に控える（`PUT` は本文取得で `req` を消費する）。
     let depth = req
         .headers()
         .get("Depth")
@@ -200,7 +189,6 @@ where
         _ => text_response(StatusCode::METHOD_NOT_ALLOWED, "未対応のメソッドです"),
     };
 
-    // `--verbose` のときだけ、メソッド・パス・応答を追えるようにする。
     tracing::debug!(
         method = %method,
         path = %path,
@@ -240,13 +228,9 @@ fn options_response() -> Response<Body> {
     resp
 }
 
-/// 「存在しない」を意味する errno。TeraBox は親フォルダが無いときなどに返す。
 const ERRNO_NOT_FOUND: i64 = -9;
 
-/// 中身が無い（errno -9）ときは 404、それ以外は 502。
-///
-/// 直後の一覧が未反映だと `/api/list` が errno -9 を返す。502 だと Windows は
-/// サーバ異常と解釈して操作を中断するため、404（まだ無い）に倒す。
+// errno -9（一覧未反映）は 404 にする（502 だと Windows が操作を中断する）。
 fn not_found_or_gateway(e: &terabox_core::TbxError) -> Response<Body> {
     if let terabox_core::TbxError::Api(api) = e {
         if api.errno == ERRNO_NOT_FOUND {
@@ -292,8 +276,7 @@ where
     let mut items: Vec<(String, Option<FsEntry>)> = Vec::new();
     match fs.metadata(&p).await {
         Ok(Some(meta)) => {
-            // 自身も実体の種別で返す。コレクション扱いにすると Windows が
-            // 「同名のフォルダが既にある」と解釈してコピーを失敗させる。
+// 自身も実体の種別で返す（コレクション扱いだと同名フォルダがあると誤解されコピーが失敗する）。
             items.push((
                 p.clone(),
                 Some(FsEntry {
@@ -403,18 +386,13 @@ fn xml_escape(input: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// `Range` ヘッダの解釈結果。
 #[derive(Debug, PartialEq, Eq)]
 enum RangeRequest {
-    /// 指定なし。全体を返す。
     Full,
-    /// 解釈できない、または範囲外。
     Unsatisfiable(u64),
-    /// 部分的に返す（開始・終了とも含む）。
     Partial(u64, u64),
 }
 
-/// `Range: bytes=start-end` を解釈する（複数範囲は全体扱い）。
 fn parse_range(header: Option<&str>, total: u64) -> RangeRequest {
     let Some(header) = header else {
         return RangeRequest::Full;
@@ -433,7 +411,6 @@ fn parse_range(header: Option<&str>, total: u64) -> RangeRequest {
     let b = b.trim();
 
     if a.is_empty() {
-        // suffix range: 末尾から b バイト。
         let Ok(n) = b.parse::<u64>() else {
             return RangeRequest::Full;
         };
@@ -537,15 +514,11 @@ where
     resp
 }
 
-/// 範囲を分割して読むストリームを作る。1 チャンクずつ `read_range` を呼ぶ。
-///
-/// `Arc` を所有したままストリームへ移すので、`unsafe` も寿命のごまかしも要らない。
 fn stream_file(fs: Arc<dyn RemoteFs + Send + Sync>, path: &str, start: u64, length: u64) -> Body {
     let path = path.to_string();
 
     let state = (start, length, path);
     let chunks = stream::unfold(state, move |(offset, remaining, path)| {
-        // `fs` をクロージャの外で clone し、各ステップへ所有権を移す。
         let fs = Arc::clone(&fs);
         async move {
             if remaining == 0 {
@@ -628,9 +601,7 @@ async fn mkcol(fs: &(dyn RemoteFs + Send + Sync), path: &str) -> Response<Body> 
     }
 }
 
-/// `PROPPATCH` に 207 で応答する。
-///
-/// Windows はコピー後に Win32 の時刻・属性を書きに来る。405 だとコピーが失敗する。
+/// `PROPPATCH` に 207 で応答する（405 だと Windows はコピーを失敗させる）。
 async fn proppatch<B>(path: &str, req: Request<B>) -> Response<Body>
 where
     B: HttpBody<Data = Bytes>,
@@ -641,14 +612,12 @@ where
         Err(_) => String::new(),
     };
 
-    // 変更を求められたプロパティ名を拾う（値の反映はしない）。
     let mut names: Vec<String> = Vec::new();
     let mut rest = body.as_str();
     while let Some(i) = rest.find("<D:") {
         rest = &rest[i + 3..];
         let Some(j) = rest.find('>') else { break };
         let name = &rest[..j];
-        // 名前空間付きの閉じタグや `prop` 自身は除く。最初の出現だけ拾う。
         if !name.starts_with("Win32")
             && !name.starts_with("GetLastModified")
             && !name.starts_with("getlastmodified")
@@ -690,8 +659,7 @@ where
     resp
 }
 
-/// `LOCK` に 200 と `Lock-Token` を返す（実際の排他はしない）。
-/// Windows はコピー前に LOCK を投げ、405 だと操作を止める。
+/// `LOCK` に 200 と `Lock-Token` を返す（405 だと Windows はコピーを止める）。
 fn lock_response(path: &str) -> Response<Body> {
     let token = "opaquelocktoken:silentbox-00000000-0000-0000-0000-000000000000";
     let xml = format!(
@@ -738,7 +706,6 @@ where
     }
 }
 
-/// テスト用にトレイトの戻り値を文字列化する。
 #[allow(dead_code)]
 fn describe(err: &TbxError) -> String {
     err.to_string()

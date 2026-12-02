@@ -1,6 +1,4 @@
 //! rclone crypt 互換の暗号化（scrypt 鍵導出 / SecretBox 64 KiB チャンク / AES-256 EME の名前）。
-//!
-//! 互換の意味は「同じパスワードと salt で rclone が復号できる」ことなので、正否は rclone 本体との突き合わせで決める。
 
 use std::path::PathBuf;
 
@@ -10,20 +8,16 @@ use zeroize::Zeroize;
 
 use crate::error::TbxError;
 
-/// ファイル先頭の識別子（8 バイト）。
 pub const FILE_MAGIC: &[u8; 8] = b"RCLONE\x00\x00";
 
 pub const NONCE_SIZE: usize = 24;
 
-/// ヘッダ全体（magic + nonce）。
 pub const HEADER_SIZE: usize = 8 + NONCE_SIZE;
 
-/// 認証タグの長さ（SecretBox のオーバーヘッド）。
 pub const TAG_SIZE: usize = 16;
 
 pub const CHUNK_SIZE: usize = 64 * 1024;
 
-/// 暗号化された 1 チャンクの最大長（タグ + 平文）。
 pub const CHUNK_MAX: usize = TAG_SIZE + CHUNK_SIZE;
 
 pub const NAME_BLOCK: usize = 16;
@@ -33,16 +27,12 @@ const DEFAULT_SALT: [u8; 16] = [
     0xA8, 0x0D, 0xF4, 0x3A, 0x8F, 0xBD, 0x03, 0x08, 0xA7, 0xCA, 0xB8, 0x3E, 0x58, 0x1F, 0x86, 0xB1,
 ];
 
-/// `off` モードで暗号化されたファイル名の末尾に付く拡張子。
 pub const DEFAULT_SUFFIX: &str = ".bin";
 
-/// 設定の保存形式。秘密（パスワード）は含めない。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct CryptConfig {
-    /// 既定は false。
     #[serde(default)]
     pub enabled: bool,
-    /// パスワードを預ける資格情報ストアのキー名。
     #[serde(default = "default_secret_key")]
     pub secret_key: String,
     /// 空なら rclone の既定 salt を使う。
@@ -83,7 +73,6 @@ impl CryptConfig {
         crate::config::tbx_home().join("crypt.toml")
     }
 
-    /// 無ければ既定（無効）を返す。
     pub fn load() -> Result<Self, TbxError> {
         let path = Self::path();
         if !path.exists() {
@@ -118,11 +107,9 @@ impl CryptConfig {
     }
 }
 
-/// ファイル名の暗号化方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameMode {
     Standard,
-    /// 暗号化せず、`.bin` を付けるだけ。
     Off,
 }
 
@@ -158,13 +145,11 @@ impl Drop for Cipher {
 }
 
 impl Cipher {
-    /// パスワードと salt から鍵を作る。
     pub fn new(password: &str, salt: &str, config: &CryptConfig) -> Result<Self, TbxError> {
         let mode = config.name_mode()?;
         let mut key = [0u8; 80];
 
-        // `Params::new` の `len` は 10..=64 しか許さない。rclone は 80 バイト必要だが、
-        // `scrypt()` は出力長を `output` スライスから取るので、妥当な `len` を渡す。
+// `Params::new` の `len` は 10..=64 しか許さないため、妥当な `len` を渡して 80 バイト出力を得る。
         let params = Params::new(14, 8, 1, 32)
             .map_err(|e| TbxError::Other(format!("scrypt のパラメータが不正です: {e}")))?;
         let salt_bytes: Vec<u8> = if salt.is_empty() {
@@ -335,7 +320,6 @@ impl Cipher {
         self.encrypt_data_with_nonce(plain, nonce)
     }
 
-    /// nonce を指定して暗号化する（試験用）。
     pub fn encrypt_data_with_nonce(&self, plain: &[u8], mut nonce: [u8; NONCE_SIZE]) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.encrypted_size(plain.len() as u64) as usize);
         out.extend_from_slice(FILE_MAGIC);
@@ -440,9 +424,7 @@ impl Cipher {
 
 }
 
-/// 乱数を埋める（OS の CSPRNG）。
 pub(crate) fn fill_random(buf: &mut [u8]) {
-    // `getrandom` を直接使わず、`rand` 経由で OS の乱数を取る。
     use rand::RngCore;
     rand::rngs::OsRng.fill_bytes(buf);
 }
@@ -469,7 +451,6 @@ fn seal(key: &[u8; 32], nonce: &[u8; NONCE_SIZE], plain: &[u8]) -> Vec<u8> {
         .expect("SecretBox の暗号化は失敗しない")
 }
 
-/// 封印を開く。`sealed` は「暗号文 || タグ」。
 fn open(key: &[u8; 32], nonce: &[u8; NONCE_SIZE], sealed: &[u8]) -> Result<Vec<u8>, String> {
     use xsalsa20poly1305::aead::{Aead, KeyInit as _};
     use xsalsa20poly1305::{Nonce, XSalsa20Poly1305};
@@ -483,7 +464,6 @@ fn open(key: &[u8; 32], nonce: &[u8; NONCE_SIZE], sealed: &[u8]) -> Result<Vec<u
         .map_err(|_| "認証に失敗しました".to_string())
 }
 
-/// PKCS#7 で 16 の倍数へパディングする。空でも 16 バイトになる。
 fn pkcs7_pad(input: &[u8]) -> Vec<u8> {
     let pad = NAME_BLOCK - (input.len() % NAME_BLOCK);
     let mut out = Vec::with_capacity(input.len() + pad);
@@ -492,7 +472,6 @@ fn pkcs7_pad(input: &[u8]) -> Vec<u8> {
     out
 }
 
-/// PKCS#7 のパディングを外す。壊れていればエラー。
 fn pkcs7_unpad(input: &[u8]) -> Result<Vec<u8>, TbxError> {
     if input.is_empty() || input.len() % NAME_BLOCK != 0 {
         return Err(TbxError::Other(
@@ -514,7 +493,6 @@ fn pkcs7_unpad(input: &[u8]) -> Result<Vec<u8>, TbxError> {
     Ok(body.to_vec())
 }
 
-/// 16 進ダンプ（診断用）。
 pub fn hex(bytes: &[u8]) -> String {
     HEXLOWER.encode(bytes)
 }

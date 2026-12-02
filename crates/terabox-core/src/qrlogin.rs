@@ -12,7 +12,6 @@ use serde_json::Value;
 use crate::error::{ApiError, TbxError};
 use crate::{APP_ID_WEB, DEFAULT_UA};
 
-/// ログインページ。`pcftoken` と `browserid` の取得元。
 pub const LOGIN_PAGE: &str = "https://www.terabox.com/login";
 
 pub const QR_CREATE_PATH: &str = "/passport/qrcode/get";
@@ -28,9 +27,6 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// 端末描画で周囲に付ける静穏帯（モジュール数）。
 const QUIET_MODULES: usize = 4;
 
-/// QR ログインのセッション。
-///
-/// `poll()` は `seq` を 1 つ進めてから送る。
 pub struct QrLogin {
     http: Client,
     pcftoken: String,
@@ -56,12 +52,9 @@ impl fmt::Debug for QrLogin {
     }
 }
 
-/// 発行された QR。
 pub struct QrTicket {
-    /// `data:image/png;base64,...` の生文字列。端末描画は [`render_data_uri`]。
     pub image_data_uri: String,
     pub uuid: String,
-    /// 最初のポーリングでは +1 して送る。
     pub seq: i64,
 }
 
@@ -78,21 +71,16 @@ impl fmt::Debug for QrTicket {
     }
 }
 
-/// 1 回のポーリング結果。`Debug` は `ndus` を伏せる。
 pub enum PollOutcome {
-    /// 未スキャン（`code:39`）。継続してよい。
     Waiting,
-    /// スキャン済みで端末の確認待ち（`code:0, step:0`）。
     Scanned {
         display_name: Option<String>,
         avatar_url: Option<String>,
     },
-    /// ログイン成功（`code:0, step:1`）。
     LoggedIn {
         ndus: String,
         userid: Option<String>,
     },
-    /// BAN（`code:61`）。
     Banned { message: String },
     Failed { code: i64, message: String },
 }
@@ -125,9 +113,7 @@ impl fmt::Debug for PollOutcome {
 }
 
 impl QrLogin {
-    /// ログインページを読み、QR を 1 枚発行する（実ネットワークへ出る）。
-    ///
-    /// `browserid` や `pcftoken` が取れないときは推測で埋めずにエラーを返す。
+/// ログインページを読み、QR を 1 枚発行する（実ネットワークへ出る）。
     pub async fn start() -> Result<(QrLogin, QrTicket), TbxError> {
         let http = build_client()?;
 
@@ -204,9 +190,7 @@ impl QrLogin {
     }
 }
 
-/// PNG data URI を端末向けの文字列へ変換する（純関数）。
-///
-/// 画像から格子を導出し、`▀` で描く。前景=黒・背景=白を ANSI で明示するので暗い配色の端末でも反転しない。
+/// PNG data URI を端末描画用の文字列へ変換する。
 pub fn render_data_uri(data_uri: &str) -> Result<String, TbxError> {
     let bytes = decode_data_uri(data_uri)?;
     let (width, height, luminance) = decode_png_luminance(&bytes)?;
@@ -228,7 +212,6 @@ fn build_client() -> Result<Client, TbxError> {
     Ok(http)
 }
 
-/// クエリ付き URL を組み立てる。値はすべて固定文字列なのでエスケープ不要。
 fn qrcode_url(path: &str) -> String {
     format!(
         "{}{}?app_id={}&web=1&channel=dubox&clienttype=0",
@@ -236,7 +219,6 @@ fn qrcode_url(path: &str) -> String {
     )
 }
 
-/// `a=1&b=2` 形式の body を組み立てる。値は `urlencoding` で素直に逃がす。
 fn form_body(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
@@ -286,8 +268,6 @@ fn head(text: &str, limit: usize) -> String {
 }
 
 /// ログインページ HTML から `pcftoken` を取り出す。
-///
-/// 正規表現クレートが無いので素朴に探索し、引用符で囲まれていない出現（`pcftokenUrl` など）は飛ばす。
 fn parse_pcftoken(html: &str) -> Option<String> {
     const NEEDLE: &str = "pcftoken";
     let mut from = 0usize;
@@ -296,7 +276,6 @@ fn parse_pcftoken(html: &str) -> Option<String> {
         let after_key = idx + NEEDLE.len();
         from = after_key;
         let mut rest = html[after_key..].trim_start();
-        // キー名を閉じる引用符（`"pcftoken":"` 形式）。
         if let Some(stripped) = rest.strip_prefix('"') {
             rest = stripped.trim_start();
         }
@@ -310,7 +289,6 @@ fn parse_pcftoken(html: &str) -> Option<String> {
             return None;
         };
         let value = &quoted[..end];
-        // 値は 16 文字以上の英数字。`%` や空白を含むものは別物として捨てる。
         if value.len() >= 16 && value.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Some(value.to_string());
         }
@@ -318,14 +296,11 @@ fn parse_pcftoken(html: &str) -> Option<String> {
     None
 }
 
-/// `pcftoken` が無ければ明示エラーにする。
 fn pcftoken_or_err(html: &str) -> Result<String, TbxError> {
     parse_pcftoken(html).ok_or(TbxError::BootstrapFieldMissing { field: "pcftoken" })
 }
 
 /// `Set-Cookie` 文字列群から指定名の Cookie 値を取り出す（先頭の `name=value` だけを見る）。
-///
-/// HTTP の Cookie 名は大文字小文字を区別する。
 fn cookie_value(set_cookies: &[String], name: &str) -> Option<String> {
     for header in set_cookies {
         for part in header.split(';') {
@@ -350,7 +325,6 @@ fn browserid_or_err(set_cookies: &[String]) -> Result<String, TbxError> {
     })
 }
 
-/// QR 発行応答を検査し、`QrTicket` にする。欠けたフィールドは埋めない。
 fn parse_ticket(value: &Value) -> Result<QrTicket, TbxError> {
     let code = value.get("code").and_then(Value::as_i64).ok_or_else(|| {
         TbxError::Other(
@@ -391,9 +365,7 @@ fn parse_ticket(value: &Value) -> Result<QrTicket, TbxError> {
     })
 }
 
-/// ポーリング応答を `PollOutcome` へ写像する。
-///
-/// 未知の `code` / `step` は既知の段階へ丸めない。
+/// ポーリング応答を `PollOutcome` へ写像する。未知の `code` / `step` は既知の段階へ丸めない。
 fn poll_outcome(value: &Value) -> Result<PollOutcome, TbxError> {
     let code = value.get("code").and_then(Value::as_i64).ok_or_else(|| {
         TbxError::Other(
@@ -447,7 +419,6 @@ fn poll_outcome(value: &Value) -> Result<PollOutcome, TbxError> {
     }
 }
 
-/// トップレベル優先でキーを探し、無ければ `data` 配下を見る（値の推測・補完はしない）。
 fn lookup<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value
         .get(key)
@@ -479,7 +450,6 @@ fn request_id(value: &Value) -> Option<String> {
         .and_then(scalar_string)
 }
 
-/// `data:image/png;base64,...` を PNG バイト列にする。
 fn decode_data_uri(data_uri: &str) -> Result<Vec<u8>, TbxError> {
     let trimmed = data_uri.trim();
     let comma = trimmed
@@ -511,7 +481,6 @@ fn decode_data_uri(data_uri: &str) -> Result<Vec<u8>, TbxError> {
     if bytes.is_empty() {
         return Err(TbxError::Other("QR の data URI が空です".into()));
     }
-    // 拡張子ではなくバイト列で PNG を確認する。
     if !bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         return Err(TbxError::Other(
             "QR の画像が PNG ではありません（マジックバイト不一致）".into(),
@@ -520,10 +489,8 @@ fn decode_data_uri(data_uri: &str) -> Result<Vec<u8>, TbxError> {
     Ok(bytes)
 }
 
-/// PNG を復号し、白背景に合成した輝度（0..=255）を返す。
 fn decode_png_luminance(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), TbxError> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
-    // 8bit 化（16bit は縮小、パレットは展開）し、透過をアルファとして受け取る。
     decoder.set_transformations(
         png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
     );
@@ -575,7 +542,6 @@ fn decode_png_luminance(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), TbxErro
                 3 => (px[0], px[1], px[2], 255),
                 _ => (px[0], px[1], px[2], px[3]),
             };
-            // 透過は白背景に合成する（QR の静穏帯は白なので輝度が保たれる）。
             let alpha = a as u32;
             let compose = |c: u8| ((c as u32 * alpha + 255 * (255 - alpha)) / 255) as u8;
             let (r, g, b) = (compose(r), compose(g), compose(b));
@@ -591,16 +557,13 @@ fn decode_png_luminance(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), TbxErro
     Ok((width, height, luminance))
 }
 
-/// 導出した格子。
 struct Grid {
-    /// 1 辺のモジュール数（正方形でない画像はエラーにする）。
     modules: usize,
     dark: Vec<bool>,
 }
 
 impl fmt::Debug for Grid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // 格子そのものは巨大なので、辺の長さと暗点の数だけ出す。
         let dark_count = self.dark.iter().filter(|&&d| d).count();
         f.debug_struct("Grid")
             .field("modules", &self.modules)
@@ -609,7 +572,6 @@ impl fmt::Debug for Grid {
     }
 }
 
-/// 輝度から暗点の外接矩形・モジュール幅・格子を導出する（画像の実寸から測り、定数は焼き込まない）。
 fn derive_grid(width: usize, height: usize, luminance: &[u8]) -> Result<Grid, TbxError> {
     if luminance.len() != width * height {
         return Err(TbxError::Other(
@@ -618,7 +580,6 @@ fn derive_grid(width: usize, height: usize, luminance: &[u8]) -> Result<Grid, Tb
     }
     let dark = luminance.iter().map(|&l| l < 128).collect::<Vec<bool>>();
 
-    // 暗点の外接矩形。
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     for y in 0..height {
         for x in 0..width {
@@ -665,7 +626,6 @@ fn derive_grid(width: usize, height: usize, luminance: &[u8]) -> Result<Grid, Tb
             "QR 画像からモジュール数を決められません（外接幅 {bbox_width}px・推定 {modules} モジュール）"
         )));
     }
-    // 正方形でない画像は格子として読めない。推測で埋めずに失敗させる。
     let modules_h = (bbox_height as f32 / pitch).round() as usize;
     if modules_h != modules {
         return Err(TbxError::Other(format!(
@@ -673,7 +633,6 @@ fn derive_grid(width: usize, height: usize, luminance: &[u8]) -> Result<Grid, Tb
         )));
     }
 
-    // 各モジュールの中心をサンプルする。
     let mut cells = vec![false; modules * modules];
     for j in 0..modules {
         for i in 0..modules {
@@ -693,9 +652,7 @@ fn derive_grid(width: usize, height: usize, luminance: &[u8]) -> Result<Grid, Tb
     })
 }
 
-/// 格子を `▀`（Unicode 半ブロック）で描く。
-///
-/// 1 行で縦 2 モジュール。前景=黒・背景=白を ANSI で明示するので暗い配色の端末でも反転しない。
+/// 格子を `▀`（Unicode 半ブロック）で描く。前景=黒・背景=白を ANSI で明示するので暗い配色の端末でも反転しない。
 fn render_grid(grid: &Grid) -> String {
     const BLACK_FG: u8 = 30;
     const WHITE_FG: u8 = 37;
@@ -704,7 +661,6 @@ fn render_grid(grid: &Grid) -> String {
 
     let modules = grid.modules;
     let chars_width = modules + QUIET_MODULES * 2;
-    // 半ブロック 1 行は縦 2 モジュール。静穏帯 4 モジュールは上下 2 行ずつ。
     let quiet_rows = QUIET_MODULES / 2;
     let quiet_line = format!(
         "\x1b[{WHITE_BG}m\x1b[{BLACK_FG}m{}\x1b[0m",

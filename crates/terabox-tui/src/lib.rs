@@ -1,5 +1,4 @@
 //! `tbx tui` の対話画面。左に一覧、右に転送 / 共有 / 容量 / ヘルプを置く。
-//! キー操作だけで完結し、長いパスは省略せずに全文を見せる。
 
 use std::time::Duration;
 
@@ -32,7 +31,6 @@ mod palette {
     pub const ERROR: Color = Color::Rgb(230, 110, 110);
 }
 
-/// 右ペインの表示内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Transfers,
@@ -56,7 +54,6 @@ struct App {
     share_id: Option<String>,
 }
 
-/// 描画と入力のループを回す。
 pub async fn run(api: ApiClient) -> anyhow::Result<()> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
@@ -98,7 +95,6 @@ async fn event_loop(
     loop {
         terminal.draw(|f| draw(f, app))?;
 
-        // 250ms ごとに入力を確認し、無ければ再描画する（時計・進捗の更新用）。
         if event::poll(Duration::from_millis(250))? {
             if let Event::Key(key) = event::read()? {
                 if !handle_key(app, key).await? {
@@ -109,7 +105,6 @@ async fn event_loop(
     }
 }
 
-/// キー入力を処理する。`false` を返すと終了。
 async fn handle_key(app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         return Ok(false);
@@ -160,7 +155,6 @@ async fn handle_key(app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
         KeyCode::Char('2') => app.pane = Pane::Share,
         KeyCode::Char('3') => app.pane = Pane::Quota,
         KeyCode::Char('?') => app.pane = Pane::Help,
-        // 共有ペインでは文字を URL 欄へ回す（操作キーは除く）。
         KeyCode::Char(c)
             if app.pane == Pane::Share
                 && !key.modifiers.contains(KeyModifiers::CONTROL)
@@ -590,7 +584,6 @@ fn quota_text(q: &QuotaInfo) -> String {
 }
 
 fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
-    // 状態の種類を色で示す。文言に依存した判定はここ 1 箇所だけに閉じる。
     let color = if app.status.contains("失敗") || app.status.contains("できません") {
         palette::ERROR
     } else if app.status.contains("未取得") || app.status.contains("未ログイン") {
@@ -621,7 +614,6 @@ fn human(n: u64) -> String {
     format!("{v:.1} {}", UNITS[u])
 }
 
-/// 将来のパンくず表示用（現状は未使用）。
 #[allow(dead_code)]
 fn crumb(path: &str) -> String {
     base_name(path)

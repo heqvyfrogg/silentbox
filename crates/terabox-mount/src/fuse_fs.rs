@@ -1,5 +1,4 @@
-//! FUSE バックエンド（Linux / macOS）。純 Rust の `fuser` を使う。
-//! inode とパスを対応付け、書き込みは `flush` / `release` で送る。
+//! FUSE バックエンド（Linux / macOS）。inode とパスを対応付け、書き込みは `flush` / `release` で送る。
 
 #![cfg(all(unix, feature = "fuse-backend"))]
 
@@ -16,18 +15,13 @@ use fuser::{
 };
 use terabox_core::vfs::{base_name, normalize_path, parent_path, RemoteFs, RemoteMeta};
 
-
-/// 属性のキャッシュ有効期間。
 const TTL: Duration = Duration::from_secs(1);
 
-/// 1 つの開いたファイル。
 struct OpenFile {
     path: String,
-    /// 未送信の内容。`None` は未変更。
     pending: Option<Vec<u8>>,
 }
 
-/// inode とパス、開いているハンドルの対応。
 struct State {
     paths: HashMap<u64, String>,
     inos: HashMap<String, u64>,
@@ -92,7 +86,6 @@ fn inos_insert(map: &mut HashMap<String, u64>, key: String, value: u64) {
     map.insert(key, value);
 }
 
-/// 現在の uid / gid。`/proc/self/status` から読む（macOS では 0）。
 fn current_id(key: &str) -> u32 {
     let Ok(text) = std::fs::read_to_string("/proc/self/status") else {
         return 0;
@@ -115,11 +108,9 @@ fn gid() -> u32 {
     current_id("Gid")
 }
 
-/// `RemoteFs` を FUSE のファイルシステムへ写像する。
 pub struct TeraBoxFuse {
     fs: Arc<dyn RemoteFs + Send + Sync>,
     state: Mutex<State>,
-    /// 容量（総量, 残量）を返す関数。無ければ `statfs` は 0 を返す。
     usage: Option<Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync>>,
 }
 
@@ -132,7 +123,6 @@ impl TeraBoxFuse {
         }
     }
 
-    /// 容量の取得元を渡す。
     pub fn with_usage(
         mut self,
         usage: Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync>,
@@ -145,7 +135,6 @@ impl TeraBoxFuse {
         normalize_path(&format!("{dir}/{}", name.to_string_lossy()))
     }
 
-    /// `RemoteMeta` から FUSE の属性を作る。
     fn attr_of(ino: u64, meta: &RemoteMeta) -> FileAttr {
         let mtime = if meta.mtime > 0 {
             UNIX_EPOCH + Duration::from_secs(meta.mtime as u64)
@@ -179,7 +168,6 @@ impl TeraBoxFuse {
         }
     }
 
-    /// 空のファイル属性（作成直後）。
     fn empty_attr(ino: u64, path_is_dir: bool) -> FileAttr {
         let now = SystemTime::now();
         FileAttr {
@@ -205,7 +193,6 @@ impl TeraBoxFuse {
         }
     }
 
-    /// パスの属性と ino を返す。存在しなければ `None`。
     fn lookup_attr(&self, path: &str) -> Option<(u64, FileAttr)> {
         let meta = crate::runtime::block_on(self.fs.metadata(path))
             .ok()
@@ -215,7 +202,6 @@ impl TeraBoxFuse {
         Some((ino, Self::attr_of(ino, &meta)))
     }
 
-    /// ハンドルのバッファをサーバへ送る。
     fn persist(&self, handle: u64) -> Result<(), Errno> {
         let (path, data) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -401,7 +387,7 @@ impl Filesystem for TeraBoxFuse {
         };
         let path = Self::join(&dir, name);
 
-        // 空ファイルは送らない。ここで 0 バイトを送るとサーバに空ファイルが増える。
+// 空ファイルは送らない（0 バイトを送るとサーバに空ファイルが増える）。
         let (ino, handle) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let ino = state.ino_for(&path);
@@ -437,7 +423,6 @@ impl Filesystem for TeraBoxFuse {
             return;
         };
 
-        // 未送信の内容を優先する（書いた直後の read）。
         let pending = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state
@@ -566,7 +551,6 @@ impl Filesystem for TeraBoxFuse {
             }
         };
 
-        // 0 番が `.`、1 番が `..`、以降が各項目。`offset` は「次に返す位置」。
         if offset == 0 && reply.add(INodeNo(ino.0), 1, FileType::Directory, ".") {
             reply.ok();
             return;
@@ -641,7 +625,6 @@ pub async fn mount(
         MountOption::FSName("silentbox".to_string()),
         MountOption::DefaultPermissions,
     ];
-    // fuser の既定は 1 スレッド。読み出しは HTTP 待ちが支配的なので増やす。
     config.n_threads = Some(threads.max(1));
     #[cfg(target_os = "linux")]
     {
@@ -654,7 +637,6 @@ pub async fn mount(
     }
 
     let point = mountpoint.to_path_buf();
-    // FUSE のループはブロッキングなので、専用スレッドへ逃がす。
     tokio::task::spawn_blocking(move || {
         fuser::mount(filesystem, &point, &config)
             .map_err(|e| anyhow::anyhow!("FUSE マウントに失敗しました: {e}"))

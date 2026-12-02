@@ -1,5 +1,4 @@
-//! TeraBox のマウント実装。WinFsp / FUSE / WebDAV の 3 バックエンドを持つ。
-//! いずれも共通の `RemoteFs` を経由する。
+//! TeraBox のマウント実装。WinFsp / FUSE / WebDAV が共通の `RemoteFs` を経由する。
 
 pub mod remote;
 pub mod runtime;
@@ -18,7 +17,6 @@ use std::sync::Arc;
 
 use terabox_core::Session;
 
-/// WinFsp ランタイムの DLL が見つかるか。
 pub fn winfsp_available() -> bool {
     #[cfg(windows)]
     {
@@ -30,21 +28,18 @@ pub fn winfsp_available() -> bool {
     }
 }
 
-/// `winfsp_init` が試す DLL 候補を列挙する。
 #[cfg(windows)]
 pub fn winfsp_dll_candidates() -> Vec<std::path::PathBuf> {
     use std::path::PathBuf;
 
     let mut candidates: Vec<PathBuf> = Vec::new();
 
-    // 1) exe の隣。
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("winfsp-x64.dll"));
         }
     }
 
-    // 2) レジストリの InstallDir（32-bit は WOW6432Node、ARM64 は直下）。
     for subkey in [
         r"SOFTWARE\WOW6432Node\WinFsp",
         r"SOFTWARE\WinFsp",
@@ -54,7 +49,6 @@ pub fn winfsp_dll_candidates() -> Vec<std::path::PathBuf> {
         }
     }
 
-    // 3) 既定のインストール先。
     for var in ["ProgramFiles(x86)", "ProgramFiles"] {
         if let Ok(pf) = std::env::var(var) {
             candidates.push(PathBuf::from(pf).join(r"WinFsp\bin\winfsp-x64.dll"));
@@ -64,9 +58,7 @@ pub fn winfsp_dll_candidates() -> Vec<std::path::PathBuf> {
     candidates
 }
 
-/// 解決済みの DLL を絶対パスで先に読み込む。
-/// `winfsp_init` の名前だけの `LoadLibraryW` は PATH に依存するため。
-/// 戻り値は読み込めた DLL のパス。
+/// 解決済みの DLL を絶対パスで先読みし、読み込んだパスを返す。
 #[cfg(all(windows, feature = "winfsp-backend"))]
 pub fn preload_winfsp_dll() -> Option<std::path::PathBuf> {
     use std::sync::OnceLock;
@@ -92,7 +84,6 @@ pub fn preload_winfsp_dll() -> Option<std::path::PathBuf> {
         .clone()
 }
 
-/// `HKLM` の WinFsp サブキーから `InstallDir` を読む。無ければ `None`。
 #[cfg(windows)]
 fn read_install_dir(subkey: &str) -> Option<String> {
     let output = std::process::Command::new("reg")
@@ -110,11 +101,9 @@ fn read_install_dir(subkey: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// FUSE が使えるか。ビルドに含まれていて、`/dev/fuse` が開けることを確かめる。
 pub fn fuse_available() -> bool {
     #[cfg(all(unix, feature = "fuse-backend"))]
     {
-        // 権限は実マウント時に判定される（ここでは存在だけ見る）。
         std::path::Path::new("/dev/fuse").exists()
     }
     #[cfg(not(all(unix, feature = "fuse-backend")))]
@@ -123,14 +112,11 @@ pub fn fuse_available() -> bool {
     }
 }
 
-/// マウントの調整値。既定値を持ち、設定から差し替えられる。
 #[derive(Debug, Clone, Copy)]
 pub struct MountTuning {
-    /// 書き込みを溜めてから送る閾値（バイト）。0 は毎回送る。
+/// 書き込みを溜めてから送る閾値（バイト）。0 なら毎回送る。
     pub write_buffer: usize,
-    /// 同時実行スレッド数。
     pub threads: usize,
-    /// アップロードの分割サイズ（バイト）。
     pub part_size: u64,
 }
 
@@ -144,12 +130,10 @@ impl Default for MountTuning {
     }
 }
 
-/// WinFsp バックエンドでマウントする。
 pub async fn mount_winfsp(session: Session, drive: &str) -> anyhow::Result<()> {
     mount_winfsp_tuned(session, drive, MountTuning::default()).await
 }
 
-/// 調整値を指定して WinFsp でマウントする。
 pub async fn mount_winfsp_tuned(
     session: Session,
     drive: &str,
@@ -175,12 +159,10 @@ pub async fn mount_winfsp_tuned(
     }
 }
 
-/// FUSE バックエンドでマウントする。`mountpoint` はディレクトリ。
 pub async fn mount_fuse(session: Session, mountpoint: &str) -> anyhow::Result<()> {
     mount_fuse_tuned(session, mountpoint, MountTuning::default()).await
 }
 
-/// 調整値を指定して FUSE でマウントする。
 pub async fn mount_fuse_tuned(
     session: Session,
     mountpoint: &str,
@@ -194,7 +176,6 @@ pub async fn mount_fuse_tuned(
             session,
             tuning.part_size,
         ));
-        // 容量は `TeraBoxFs` だけが持つため、参照をクロージャで渡す。
         let usage_source = Arc::clone(&fs);
         let usage: Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync> = Arc::new(move || {
             let remote_api = Arc::clone(&usage_source);
@@ -218,17 +199,13 @@ pub async fn mount_fuse_tuned(
     }
 }
 
-/// WebDAV バックエンドでマウントする。
 pub async fn mount_webdav(session: Session, drive: &str, port: u16) -> anyhow::Result<()> {
     webdav::serve_and_connect(session, drive, port).await
 }
 
-// ---- 暗号化（rclone crypt 互換）。`crypt` feature のときだけ存在する ----
-
 /// 暗号化の可否を判定する材料。秘密（パスワード）はここに含めない。
 #[cfg(feature = "crypt")]
 pub struct CryptSetup {
-    /// 復号に使う暗号器。
     pub cipher: terabox_core::crypt::Cipher,
 }
 
@@ -239,7 +216,6 @@ impl std::fmt::Debug for CryptSetup {
     }
 }
 
-/// 暗号化された `RemoteFs` を作る。
 #[cfg(feature = "crypt")]
 pub fn encrypt_fs(
     session: Session,
@@ -252,9 +228,7 @@ pub fn encrypt_fs(
     Ok(Arc::new(cryptfs::CryptFs::new(inner, cipher)))
 }
 
-/// 暗号化して WinFsp でマウントする。
-///
-/// 容量は `RemoteFs` の契約外なので、平文側の `TeraBoxFs` から取る。
+/// 暗号化して WinFsp でマウントする。容量は平文側から取る。
 #[cfg(feature = "crypt")]
 pub async fn mount_winfsp_encrypted(
     session: Session,
@@ -277,7 +251,6 @@ pub async fn mount_winfsp_encrypted(
             tuning.part_size,
         ));
 
-        // 容量は平文側の実装から取る（暗号化で総量は変わらない）。
         let usage_source = Arc::clone(&plain);
         let usage: Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync> = Arc::new(move || {
             let remote = Arc::clone(&usage_source);
@@ -297,7 +270,6 @@ pub async fn mount_winfsp_encrypted(
     }
 }
 
-/// 暗号化して FUSE でマウントする。
 #[cfg(feature = "crypt")]
 pub async fn mount_fuse_encrypted(
     session: Session,
@@ -323,7 +295,6 @@ pub async fn mount_fuse_encrypted(
     }
 }
 
-/// 暗号化して WebDAV でマウントする。
 #[cfg(feature = "crypt")]
 pub async fn mount_webdav_encrypted(
     session: Session,

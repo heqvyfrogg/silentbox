@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::Bootstrap;
 
-/// TeraBox のログインセッション。
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
     /// `ndus` Cookie。数日で失効する。
@@ -36,7 +35,6 @@ impl fmt::Debug for Session {
     }
 }
 
-/// 値を伏せたまま長さだけ見せるラッパ。
 struct Redacted<'a>(&'a str);
 
 impl<'a> Redacted<'a> {
@@ -52,7 +50,6 @@ impl fmt::Debug for Redacted<'_> {
 }
 
 impl Session {
-    /// 起動情報と `ndus` から組み立てる。
     pub fn from_bootstrap(ndus: &str, bootstrap: &Bootstrap, user_agent: &str) -> Option<Self> {
         let js_token = bootstrap.js_token.clone()?;
         Some(Self {
@@ -65,7 +62,6 @@ impl Session {
         })
     }
 
-    /// 書き込み系 API を呼べるか。
     pub fn can_write(&self) -> bool {
         self.bdstoken.as_deref().map(|t| !t.is_empty()).unwrap_or(false)
     }
@@ -88,7 +84,6 @@ impl Session {
         self.acquired_at = now_epoch();
     }
 
-    /// `uk` が無ければ「不明」。
     pub fn account_label(&self) -> String {
         match &self.uk {
             Some(uk) if !uk.is_empty() && uk != "0" => format!("uk={uk}"),

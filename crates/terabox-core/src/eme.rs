@@ -1,7 +1,4 @@
-//! EME（ECB-Mix-ECB）。Halevi–Rogaway 2003 "A Parallelizable Enciphering Mode"。
-//!
-//! rclone crypt のファイル名暗号化が使う。同じ平文と同じ tweak からは常に同じ暗号文が出る
-//! （決定論的）ことが必須の性質。実装は <https://github.com/rfjakob/eme> の `eme.go` を仕様として移植した。
+//! EME（ECB-Mix-ECB）。rclone crypt のファイル名暗号化に使う。
 
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes256;
@@ -17,7 +14,6 @@ pub enum Direction {
     Decrypt,
 }
 
-/// EME-32 ドラフトの `multByTwo`。
 fn mult_by_two(input: &[u8; BLOCK]) -> [u8; BLOCK] {
     let mut out = [0u8; BLOCK];
     out[0] = input[0].wrapping_mul(2);
@@ -31,7 +27,6 @@ fn mult_by_two(input: &[u8; BLOCK]) -> [u8; BLOCK] {
     out
 }
 
-/// `LTable[i]`（i=0..m）。L0 = 2 * AES(K; 0)。
 fn tabulate_l(cipher: &Aes256, m: usize) -> Vec<[u8; BLOCK]> {
     let zero = [0u8; BLOCK];
     let mut li = zero;
@@ -80,7 +75,6 @@ pub fn transform(
     let cipher = Aes256::new(key.into());
     let table = tabulate_l(&cipher, m);
 
-    // PPPj = AES(K; Pj xor L[j])
     let mut c = vec![0u8; data.len()];
     for j in 0..m {
         let pj: [u8; BLOCK] = data[j * BLOCK..(j + 1) * BLOCK].try_into().ok()?;
@@ -89,7 +83,6 @@ pub fn transform(
         c[j * BLOCK..(j + 1) * BLOCK].copy_from_slice(&pppj);
     }
 
-    // MP = (xorSum PPPj) xor T
     let first: [u8; BLOCK] = c[0..BLOCK].try_into().ok()?;
     let mut mp = xor(&first, tweak);
     for j in 1..m {
@@ -97,11 +90,9 @@ pub fn transform(
         mp = xor(&mp, &block);
     }
 
-    // MC = AES(K; MP), M = MP xor MC
     let mc = aes_block(&cipher, &mp, direction);
     let mut m_val = xor(&mp, &mc);
 
-    // j >= 1: CCCj = (2^(j-1) * M) xor PPPj
     for j in 1..m {
         m_val = mult_by_two(&m_val);
         let ppp: [u8; BLOCK] = c[j * BLOCK..(j + 1) * BLOCK].try_into().ok()?;
@@ -109,7 +100,6 @@ pub fn transform(
         c[j * BLOCK..(j + 1) * BLOCK].copy_from_slice(&ccc);
     }
 
-    // CCC1 = (xorSum CCCj) xor T xor MC
     let mut ccc1 = xor(&mc, tweak);
     for j in 1..m {
         let block: [u8; BLOCK] = c[j * BLOCK..(j + 1) * BLOCK].try_into().ok()?;

@@ -1,7 +1,5 @@
-//! Windows の 8.3 短縮名を生成する。
-//! WinFsp のディレクトリマーカーは短縮名で返るため、比較に使う。
+//! Windows の 8.3 短縮名。WinFsp のマーカーは短縮名で返るため比較に使う。
 
-/// ベース名 8 文字・拡張子 3 文字の 8.3 短縮名を作る。
 pub fn short_name(name: &str) -> String {
     let (stem, ext) = split_name(name);
 
@@ -15,7 +13,6 @@ pub fn short_name(name: &str) -> String {
     }
 }
 
-/// 名前を「最後の `.` より前」と「後ろ」に分ける（先頭 `.` は拡張子なし）。
 fn split_name(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(0) | None => (name, ""),
@@ -35,8 +32,7 @@ fn sanitize(input: &str) -> String {
         .collect()
 }
 
-/// マーカーがこの名前を指すか（フル名・8.3 短縮名・3 文字以上の前方一致）。
-/// WinFsp はバッファの都合でマーカーを切り詰めるため、前方一致が要る。
+/// マーカーがこの名前を指すか。切り詰められるため 3 文字以上の前方一致も見る。
 pub fn marker_matches(marker: &str, name: &str) -> bool {
     if marker.is_empty() {
         return false;

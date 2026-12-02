@@ -1,6 +1,3 @@
-//! セッション実体の保存。既定は OS 資格情報ストア、使えなければ 0600 ファイル。
-//! `--store keyring` を明示した場合はフォールバックしない。
-
 use std::path::{Path, PathBuf};
 
 use terabox_core::Session;
@@ -13,7 +10,6 @@ const LEGACY_ACCOUNT: &str = "session";
 pub const HAS_KEYRING: bool =
     cfg!(any(target_os = "windows", target_os = "macos", target_env = "gnu"));
 
-/// 保存先の希望（CLI `--store` / `TBX_STORE`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorePreference {
     Auto,
@@ -22,7 +18,6 @@ pub enum StorePreference {
 }
 
 impl StorePreference {
-    /// 文字列から解釈する。
     pub fn parse(value: &str) -> Result<Self, String> {
         match value.trim() {
             "auto" => Ok(Self::Auto),
@@ -35,7 +30,6 @@ impl StorePreference {
     }
 }
 
-/// 実際に使われる保存先の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreKind {
     Keyring,
@@ -43,7 +37,6 @@ pub enum StoreKind {
 }
 
 impl StoreKind {
-    /// 文字列から解釈する。
     #[allow(dead_code)]
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
@@ -55,7 +48,6 @@ impl StoreKind {
         }
     }
 
-    /// 表示用。
     pub fn label(self) -> &'static str {
         match self {
             Self::Keyring => "keyring",
@@ -64,7 +56,6 @@ impl StoreKind {
     }
 }
 
-/// 保存の結果。自動フォールバックの有無と呼び出し元への説明を持つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveOutcome {
     pub kind: StoreKind,
@@ -72,12 +63,9 @@ pub struct SaveOutcome {
     pub fallback_reason: Option<String>,
 }
 
-/// 保存に失敗した理由。
 #[derive(Debug)]
 pub enum StoreError {
-    /// 資格情報ストアが使えない（環境の問題）。
     Unavailable(String),
-    /// 読み書きの失敗。
     Failed(String),
 }
 
@@ -90,7 +78,6 @@ impl std::fmt::Display for StoreError {
     }
 }
 
-/// 資格情報ストアが使えない明らかな理由があれば返す（事前判定）。
 pub fn keyring_availability_issue() -> Option<String> {
     if !HAS_KEYRING {
         return Some("このビルドは OS 資格情報ストアを含みません（musl ビルドなど）".into());
@@ -112,7 +99,6 @@ pub fn keyring_availability_issue() -> Option<String> {
     }
 }
 
-/// Linux での D-Bus セッションバス有無を判定する純関数（テスト用）。
 #[allow(dead_code)]
 pub fn linux_dbus_issue(dbus_addr: Option<&str>, has_runtime_bus: bool) -> Option<String> {
     let has_env = dbus_addr.map(|v| !v.trim().is_empty()).unwrap_or(false);
@@ -126,17 +112,14 @@ pub fn linux_dbus_issue(dbus_addr: Option<&str>, has_runtime_bus: bool) -> Optio
     }
 }
 
-/// 秘密の置き場所を決める。
 pub fn secret_dir(home: &Path) -> PathBuf {
     home.join("secrets")
 }
 
-/// 平文保存のファイルパス。
 pub fn secret_file(home: &Path, account: &str) -> PathBuf {
     secret_dir(home).join(format!("{account}.json"))
 }
 
-/// セッションを保存する（指定種別そのまま）。
 pub fn save(
     home: &Path,
     account: &str,
@@ -151,10 +134,6 @@ pub fn save(
     }
 }
 
-/// 希望（`auto` / `keyring` / `file`）に従ってセッションを保存する。
-///
-/// `Auto` では資格情報ストアが使えない場合に 0600 の file ストアへ自動フォールバックし、
-/// `SaveOutcome` にフォールバックした事実と理由を入れて返す。
 pub fn save_with_preference(
     home: &Path,
     account: &str,
@@ -227,7 +206,6 @@ fn save_with_preference_inner(
     }
 }
 
-/// セッションを読み出す。無ければ `Ok(None)`。
 pub fn load(home: &Path, account: &str, kind: StoreKind) -> Result<Option<Session>, String> {
     let payload: Option<String> = match kind {
         StoreKind::Keyring => keyring_load(account)?,
@@ -247,13 +225,6 @@ pub fn load(home: &Path, account: &str, kind: StoreKind) -> Result<Option<Sessio
     Ok(Some(session))
 }
 
-/// 保存済みの種類を推定する（`--store` を省いたとき用）。
-///
-/// 1. 秘密ファイルが存在すれば `File`。
-/// 2. 環境変数 `TBX_STORE=file` が指定されていれば `File`。
-/// 3. 資格情報ストアが使えない環境（musl や D-Bus 不在）なら `File`
-///    （未ログイン時に「ストアが無い」ではなく「未ログイン」を正しく返すため）。
-/// 4. それ以外は `Keyring`。
 pub fn detect_kind(home: &Path, account: &str) -> StoreKind {
     if secret_file(home, account).exists() {
         return StoreKind::File;
@@ -270,7 +241,6 @@ pub fn detect_kind(home: &Path, account: &str) -> StoreKind {
     StoreKind::Keyring
 }
 
-/// セッションを削除する。戻り値は「何か消したか」。
 pub fn delete(home: &Path, account: &str, kind: StoreKind) -> Result<bool, String> {
     match kind {
         StoreKind::Keyring => keyring_delete(account),
@@ -286,7 +256,6 @@ pub fn delete(home: &Path, account: &str, kind: StoreKind) -> Result<bool, Strin
     }
 }
 
-/// 旧版の `session` エントリが残っているか。
 pub fn has_legacy() -> bool {
     if keyring_availability_issue().is_some() {
         return false;
@@ -294,7 +263,6 @@ pub fn has_legacy() -> bool {
     matches!(keyring_load_raw(LEGACY_ACCOUNT), Ok(Some(_)))
 }
 
-/// 旧版のセッションを読む。
 pub fn load_legacy() -> Result<Option<Session>, String> {
     let Some(payload) = keyring_load_raw(LEGACY_ACCOUNT)? else {
         return Ok(None);
@@ -304,7 +272,6 @@ pub fn load_legacy() -> Result<Option<Session>, String> {
     Ok(Some(session))
 }
 
-/// 旧版のエントリを消す。
 pub fn delete_legacy() -> Result<(), String> {
     keyring_delete_raw(LEGACY_ACCOUNT).map(|_| ())
 }
@@ -341,8 +308,6 @@ fn keyring_load_raw(_account: &str) -> Result<Option<String>, String> {
 fn keyring_delete_raw(_account: &str) -> Result<bool, String> {
     Ok(false)
 }
-
-// ---- 資格情報ストア（ビルドに含まれる場合だけ実体を持つ） ----
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_env = "gnu"))]
 fn keyring_save(account: &str, payload: &str) -> Result<(), StoreError> {
@@ -392,12 +357,7 @@ fn keyring_delete(_account: &str) -> Result<bool, String> {
     Err("このビルドは資格情報ストアを含みません。`--store file` を指定してください。".to_string())
 }
 
-// ---- 平文ファイル（0600 原子置換） ----
-
-/// 0600 で秘密ファイルを原子的に書く。
-///
-/// Unix では `secrets/` を 0700 にし、作成時点から 0600 の一時ファイルへ書いてから
-/// rename で置き換える（権限露出ウィンドウと中断時の半端な JSON を防ぐ）。
+/// secrets/ を 0700 にし、作成時点から 0600 の一時ファイルへ書いて rename する（権限露出と中途 JSON を防ぐ）。
 fn write_secret_file(home: &Path, account: &str, payload: &str) -> Result<(), StoreError> {
     use std::io::Write;
 
@@ -438,7 +398,6 @@ fn write_secret_file(home: &Path, account: &str, payload: &str) -> Result<(), St
     })
 }
 
-/// ディレクトリの権限を絞る（Unix は 0700）。
 fn restrict_dir_permissions(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -454,7 +413,6 @@ fn restrict_dir_permissions(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// ファイルの権限を絞る（Unix は 0600、Windows は ACL 既定に任せる）。
 fn restrict_permissions(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -470,13 +428,11 @@ fn restrict_permissions(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 秘密ファイルを読む。権限が緩ければ読まずに拒否する。
 fn read_secret_file(path: &Path) -> Result<String, String> {
     check_permissions(path)?;
     std::fs::read_to_string(path).map_err(|e| format!("{} を読めません: {e}", path.display()))
 }
 
-/// 他人が読める権限になっていないか確認する（Unix のみ意味を持つ）。
 pub fn check_permissions(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {

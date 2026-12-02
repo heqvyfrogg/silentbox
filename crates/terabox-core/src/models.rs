@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// ファイル/フォルダ 1 件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsEntry {
     /// 数値で来ると 2^53 超を取りこぼすので文字列で保持する。
@@ -19,10 +18,8 @@ pub struct FsEntry {
     /// epoch 秒。
     #[serde(default)]
     pub server_mtime: i64,
-    /// epoch 秒。
     #[serde(default)]
     pub server_ctime: i64,
-    /// `md5` フィールド。ディレクトリでは空。
     #[serde(default)]
     pub md5: String,
     #[serde(default)]
@@ -59,7 +56,6 @@ impl FsEntry {
     }
 }
 
-/// `fs_id` は数値でも文字列でも来る。
 fn de_fs_id<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -96,7 +92,6 @@ where
     deserializer.deserialize_any(V)
 }
 
-/// `0/1` の数値と `true/false` の両方が来る。
 fn de_int_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -130,7 +125,6 @@ where
     deserializer.deserialize_any(V)
 }
 
-/// `/api/list` の応答。
 #[derive(Debug, Clone, Deserialize)]
 pub struct ListResponse {
     #[serde(default)]
@@ -155,24 +149,17 @@ pub struct ListResponse {
 pub struct QuotaInfo {
     pub total_bytes: Option<u64>,
     pub used_bytes: Option<u64>,
-    /// サーバが返した場合のみ。
     pub free_limit_bytes: Option<u64>,
     pub is_vip: Option<bool>,
-    /// `VIP_TYPE_*` 相当の生値。
     pub vip_kind: Option<String>,
-    /// サーバが返した場合のみ。
     pub max_file_size_bytes: Option<u64>,
-    /// サーバが返した場合のみ。
     pub concurrent_download_allowed: Option<bool>,
     /// `extra.init_quota_type` から読む。
     pub permanent_quota_bytes: Option<u64>,
     /// `extra.init_quota_type` から読む。
     pub temporary_quota_bytes: Option<u64>,
-    /// `extra.time_limit_quota_expire_time`。
     pub temporary_quota_expires_at: Option<i64>,
-    /// `extra.init_quota_type` の生値（例: `permanent_30g_temp_994g`）。
     pub quota_type_raw: Option<String>,
-    /// 取得できなかった項目の理由。
     pub unavailable: Vec<String>,
 }
 
@@ -185,7 +172,6 @@ pub fn parse_quota_type(raw: &str) -> (Option<u64>, Option<u64>) {
             return None;
         }
         let value: u64 = digits.parse().ok()?;
-        // 単位は数字の直後の 1 文字。
         let unit = rest[digits.len()..].chars().next()?;
         let multiplier = match unit {
             'g' | 'G' => 1024u64.pow(3),
@@ -212,10 +198,8 @@ impl QuotaInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ShareInfo {
     pub share_id: String,
-    /// 共有したユーザーの `uk`。
     pub uk: String,
     pub description: Option<String>,
-    /// サーバが返した場合のみ。
     pub expired: Option<bool>,
     pub entries: Vec<FsEntry>,
 }

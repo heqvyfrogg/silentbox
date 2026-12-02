@@ -1,5 +1,4 @@
-//! 暗号化された VFS。`RemoteFs` を包み、パスと内容を透過的に暗号化する。
-//! 復号できない名前は一覧から落とす（平文の名前を露出させない）。
+//! `RemoteFs` を包み、パスと内容を透過的に暗号化する VFS。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -10,27 +9,21 @@ use terabox_core::models::FsEntry;
 use terabox_core::vfs::{normalize_path, parent_path, RemoteFs, RemoteMeta};
 use terabox_core::TbxError;
 
-/// 暗号ヘッダのキャッシュ有効期間。ヘッダは作成後不変。
 const HEADER_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// 平文パスごとの暗号ヘッダ。
 struct HeaderEntry {
     header: Vec<u8>,
-    /// キャッシュした時点の暗号文サイズ。変われば作り直しとみなす。
     sealed_size: u64,
     fetched: Instant,
 }
 
-/// 暗号化層。
 pub struct CryptFs {
     inner: Arc<dyn RemoteFs + Send + Sync>,
     cipher: Arc<Cipher>,
-    /// 暗号ヘッダのキャッシュ（平文パス -> ヘッダ）。
     headers: Mutex<HashMap<String, HeaderEntry>>,
 }
 
 impl CryptFs {
-    /// 既存の `RemoteFs` を包む。
     pub fn new(inner: Arc<dyn RemoteFs + Send + Sync>, cipher: Cipher) -> Self {
         Self {
             inner,
@@ -39,8 +32,7 @@ impl CryptFs {
         }
     }
 
-    /// 暗号ヘッダを取得する（キャッシュ経由）。
-    /// `inner_size` が変わるとキャッシュを捨てる。
+/// 暗号ヘッダを取得する（キャッシュ経由）。`inner_size` が変わると捨てる。
     async fn header_for(
         &self,
         remote: &str,
@@ -73,13 +65,12 @@ impl CryptFs {
         Ok(header)
     }
 
-    /// ヘッダのキャッシュを捨てる（復号の認証に失敗したとき）。
     fn forget_header(&self, plain: &str) {
         let mut cache = self.headers.lock().unwrap_or_else(|e| e.into_inner());
         cache.remove(plain);
     }
 
-    /// 平文パスを暗号化パスへ。`is_dir` で最後のセグメントの扱いが変わる。
+/// 平文パスを暗号化パスへ。`is_dir` で末尾セグメントの扱いが変わる。
     pub fn to_remote(&self, plain: &str, is_dir: bool) -> String {
         let normalized = normalize_path(plain);
         if normalized == "/" {
@@ -90,7 +81,6 @@ impl CryptFs {
         format!("/{encrypted}")
     }
 
-    /// 暗号化パスを平文パスへ。
     pub fn to_plain(&self, remote: &str, is_dir: bool) -> Result<String, TbxError> {
         let normalized = normalize_path(remote);
         if normalized == "/" {
@@ -102,7 +92,6 @@ impl CryptFs {
     }
 }
 
-/// 復号後のサイズを返す。暗号化されていないファイルはそのままのサイズ。
 fn decrypted_size(cipher: &Cipher, size: u64) -> u64 {
     cipher.decrypted_size(size).unwrap_or(size)
 }
@@ -123,7 +112,6 @@ impl RemoteFs for CryptFs {
                     continue;
                 }
             };
-            // 平文名に戻して上位へ渡す。
             entry.server_filename = plain
                 .rsplit('/')
                 .next()
@@ -145,7 +133,6 @@ impl RemoteFs for CryptFs {
     }
 
     async fn metadata(&self, path: &str) -> Result<Option<RemoteMeta>, TbxError> {
-        // ファイルかディレクトリか分からないので、両方の名前で照会する。
         for is_dir in [false, true] {
             let remote = self.to_remote(path, is_dir);
             if let Some(meta) = self.inner.metadata(&remote).await? {
@@ -172,10 +159,8 @@ impl RemoteFs for CryptFs {
         }
         let remote = self.to_remote(path, false);
 
-        // 暗号文のサイズは内側のメタ情報から取る（ヘッダキャッシュの判定用）。
         let inner_size = self.inner.metadata(&remote).await?.map(|m| m.size).unwrap_or(0);
 
-        // ヘッダは 1 回だけ取ってキャッシュする（ファイル作成後は不変）。
         let mut header = self.header_for(&remote, path, inner_size).await?;
 
         let (start, end) = self.cipher.range_plan(offset, length);
@@ -188,7 +173,6 @@ impl RemoteFs for CryptFs {
         {
             Ok(data) => Ok(data),
             Err(first_error) => {
-                // ヘッダが古い可能性がある。1 回だけ取り直して再試行する。
                 self.forget_header(path);
                 header = self
                     .inner
@@ -205,14 +189,12 @@ impl RemoteFs for CryptFs {
     async fn write(&self, path: &str, data: &[u8]) -> Result<(), TbxError> {
         let remote = self.to_remote(path, false);
         let sealed = self.cipher.encrypt_data(data);
-        // 作り直すと nonce が変わる。古いヘッダを握り続けないよう捨てる。
         self.forget_header(path);
         self.inner.write(&remote, &sealed).await
     }
 
     async fn delete(&self, path: &str) -> Result<(), TbxError> {
         self.forget_header(path);
-        // ファイル名とディレクトリ名の両方を試す。
         let mut last_error = None;
         for is_dir in [false, true] {
             let remote = self.to_remote(path, is_dir);
@@ -229,7 +211,6 @@ impl RemoteFs for CryptFs {
     async fn rename(&self, from: &str, to: &str) -> Result<(), TbxError> {
         self.forget_header(from);
         self.forget_header(to);
-        // ディレクトリかファイルか分からないので、両方の組み合わせを試す。
         let mut last_error = None;
         for is_dir in [false, true] {
             let from_remote = self.to_remote(from, is_dir);
@@ -250,7 +231,6 @@ impl RemoteFs for CryptFs {
     }
 }
 
-/// 親ディレクトリのパスを平文で返す（マウント側の助け）。
 pub fn plain_parent(path: &str) -> String {
     parent_path(&normalize_path(path))
 }

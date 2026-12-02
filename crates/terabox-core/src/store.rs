@@ -1,6 +1,4 @@
 //! 転送台帳（SQLite）。1 転送 = 1 行、分割 = 複数行で、書き込みのたびに逐次更新する。
-//!
-//! 台帳の値と実ファイル長が食い違う場合は、実ファイル長を正として `Partial` に戻す（安全側）。
 
 use std::path::Path;
 
@@ -34,10 +32,8 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Pending,
-    /// 進行中（中断を含む）。
     Partial,
     Done,
-    /// 再試行可能。
     Failed,
 }
 
@@ -62,7 +58,6 @@ impl State {
     }
 }
 
-/// 転送 1 件の台帳行。
 #[derive(Debug, Clone)]
 pub struct TransferRow {
     pub id: i64,
@@ -81,10 +76,8 @@ pub struct TransferRow {
 pub struct PartRow {
     pub transfer_id: i64,
     pub index: u32,
-    /// 転送先ファイル内の開始オフセット。
     pub offset: u64,
     pub length: u64,
-    /// 書き込み済みのバイト数（先頭からの連続量）。
     pub written: u64,
     pub state: State,
 }
@@ -94,7 +87,6 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// 無ければ作る。
     pub fn open(path: &Path) -> Result<Self, TbxError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -103,7 +95,6 @@ impl Ledger {
         Self::init(conn)
     }
 
-    /// メモリ上で開く（テスト用）。
     pub fn open_in_memory() -> Result<Self, TbxError> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -181,9 +172,7 @@ impl Ledger {
         Ok(id)
     }
 
-    /// 既存の分割は進捗を保持したまま範囲だけ更新する。
-    ///
-    /// 分割数が変わったら（`--conn` の変更）、進捗を新しい範囲へ引き継げないので作り直す。
+/// 既存の分割は進捗を保持したまま範囲だけ更新する。分割数が変わったら作り直す。
     pub fn set_parts(
         &mut self,
         transfer_id: i64,
@@ -254,7 +243,6 @@ impl Ledger {
             .collect())
     }
 
-    /// `written` は先頭からの連続書き込み量。
     pub fn update_part(
         &mut self,
         transfer_id: i64,
@@ -269,7 +257,6 @@ impl Ledger {
         Ok(())
     }
 
-    /// 進捗は保持する。
     pub fn set_part_state(
         &mut self,
         transfer_id: i64,
@@ -283,7 +270,6 @@ impl Ledger {
         Ok(())
     }
 
-    /// `bytes_done` は呼び出し側が決めた値をそのまま書く。
     pub fn set_transfer_state(
         &mut self,
         transfer_id: i64,
@@ -381,7 +367,6 @@ impl Ledger {
         Ok(out)
     }
 
-    /// 消した行数を返す（0 なら該当なし）。呼び出し側が「1 件消した」と言う前に実在を確かめられる。
     pub fn forget(&mut self, transfer_id: i64) -> Result<usize, TbxError> {
         let rows = self
             .conn
@@ -390,9 +375,7 @@ impl Ledger {
     }
 }
 
-/// 返るのは `(offset, length)` の並びで、最後の分割だけ端数になる。
-///
-/// `part_size` を超える分割は作らない。分割数は接続数で頭打ちにする。
+/// 返るのは `(offset, length)` の並び。`part_size` を超える分割は作らず、分割数は接続数で頭打ちにする。
 pub fn plan_parts(size: u64, conn: u8, part_size: u64) -> Vec<(u64, u64)> {
     if size == 0 {
         return vec![(0, 0)];

@@ -1,5 +1,3 @@
-//! 人間向けの表示整形。切り詰めず、絵文字を使わない。
-
 use terabox_core::models::{FsEntry, QuotaInfo};
 use terabox_core::transfer::Progress;
 
@@ -38,7 +36,6 @@ pub fn bar(done: u64, total: u64, width: usize) -> String {
     s
 }
 
-/// 進捗イベントを 1 行にする。`\r` で上書きする呼び出しを想定。
 pub fn progress_line(p: &Progress) -> String {
     match p {
         Progress::Note(text) => text.clone(),
@@ -70,7 +67,6 @@ pub fn progress_line(p: &Progress) -> String {
     }
 }
 
-/// 一覧の 1 行。名前は切り詰めない。
 pub fn entry_line(e: &FsEntry) -> String {
     let kind = if e.isdir { "DIR " } else { "FILE" };
     let size = if e.isdir {
@@ -86,7 +82,6 @@ pub fn entry_line(e: &FsEntry) -> String {
     )
 }
 
-/// 容量サマリ。取得できなかった項目は理由をそのまま出す。
 pub fn quota_block(q: &QuotaInfo) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -156,11 +151,7 @@ pub fn quota_block(q: &QuotaInfo) -> String {
 }
 
 
-/// 表示幅（全角は 2、半角は 1）で左寄せする。
-///
-/// `format!("{:<16}")` は **文字数** で埋めるため、日本語（全角）を含む列は
-/// 見た目がずれる。`accounts` の表で「名前」列が 16 文字幅に満たない行と
-/// 満たない行で uk 列の位置が変わる（実測: `default` の行だけ 2 桁ずれる）。
+/// `{:<16}` は文字数で埋めるため、全角を含む列はずれる。表示幅で揃える。
 pub fn pad_display(s: &str, width: usize) -> String {
     use unicode_width::UnicodeWidthStr;
     let w = s.width();

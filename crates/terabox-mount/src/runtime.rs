@@ -1,5 +1,4 @@
-//! マウント用の共有 Tokio ランタイム。WinFsp のコールバックは専用スレッドから
-//! 同期呼び出しされるため、プロセスで 1 つを共有する。
+//! マウント用の共有 Tokio ランタイム（WinFsp のコールバックは同期呼び出しのため共有する）。
 
 use std::sync::OnceLock;
 
@@ -12,7 +11,6 @@ pub fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
-/// 遅延初期化した共有ランタイムのハンドル。
 pub fn handle() -> Handle {
     RUNTIME
         .get_or_init(|| {

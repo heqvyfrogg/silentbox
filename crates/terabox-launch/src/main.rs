@@ -1,5 +1,4 @@
-//! `tbx` を切り離して起動する Windows 用ランチャー。
-//! `tbx` はコンソールアプリなので、直接起動すると閉じたときにマウントも外れる。
+//! `tbx` を切り離して起動する Windows 用ランチャー（コンソールを閉じてもマウントを維持する）。
 
 // ここでコンソールを割り当てると、このランチャー自身が元の不具合と同じ形になる。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -9,13 +8,11 @@ use std::process::{Command, Stdio};
 
 const TBX_NAME: &str = "tbx.exe";
 
-/// Unix 用。Windows では未使用だが、テストと Unix ビルドが参照する。
 #[cfg_attr(windows, allow(dead_code))]
 const TBX_NAME_UNIX: &str = "tbx";
 
 const LOG_NAME: &str = "launcher.log";
 
-/// 常駐が始まった後の失敗ではなく、起動直後に落ちたことだけを拾う時間。
 const EARLY_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn main() {
@@ -52,7 +49,6 @@ fn main() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS: 新しいコンソールを作らせない。CREATE_NEW_PROCESS_GROUP: 端末から切り離す。
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
@@ -60,7 +56,6 @@ fn main() {
 
     match cmd.spawn() {
         Ok(mut child) => {
-            // 起動直後の失敗（未ログインなど）を黙って消さず記録する。
             let deadline = std::time::Instant::now() + EARLY_CHECK;
             loop {
                 match child.try_wait() {
@@ -96,7 +91,6 @@ fn main() {
     }
 }
 
-/// 同梱の `tbx` を優先する（配布物は同じフォルダに置く前提）。
 fn locate_tbx(dir: &Path) -> Option<PathBuf> {
     let sibling = dir.join(expected_name());
     if sibling.is_file() {
@@ -125,7 +119,6 @@ fn which_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// 書けなくても握り潰す（ここで失敗して別の失敗を隠さない）。
 fn log(message: &str) {
     let path = log_path();
     if let Some(parent) = path.parent() {
@@ -140,7 +133,6 @@ fn log(message: &str) {
 }
 
 fn log_path() -> PathBuf {
-    // 書き込み権限の無い場所（Program Files 等）でも書けるよう、ユーザー領域の下へ置く。
     if let Some(explicit) = std::env::var_os("TBX_LAUNCHER_LOG") {
         return PathBuf::from(explicit);
     }
@@ -158,7 +150,6 @@ fn log_path() -> PathBuf {
     }
 }
 
-/// 依存を増やさないため、ログ行頭の時刻は秒だけで足りる。
 fn timestamp() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

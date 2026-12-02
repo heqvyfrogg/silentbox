@@ -1,5 +1,4 @@
-//! `RemoteFs` の TeraBox 実装。WinFsp / WebDAV が共有する。
-//! 一覧は親ディレクトリの `/api/list` を引き、パス→エントリを短期キャッシュする。
+//! `RemoteFs` の TeraBox 実装。一覧とメタを短期キャッシュする。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,16 +12,12 @@ use terabox_core::session::Session;
 use terabox_core::transfer::Downloader;
 use terabox_core::vfs::{base_name, normalize_path, parent_path, RemoteFs, RemoteMeta};
 
-/// 一覧キャッシュの有効期間。
 const CACHE_TTL: Duration = Duration::from_secs(15);
 
-/// 容量情報のキャッシュ有効期間。
 const QUOTA_TTL: Duration = Duration::from_secs(30);
 
-/// dlink のキャッシュ有効期間。失効して 403 が返ったら捨てて取り直す。
 const DLINK_TTL: Duration = Duration::from_secs(15 * 60);
 
-/// `TBX_TRACE_IO=1` のとき、計測用の 1 行を stderr へ出す。
 fn trace_io(kind: &str, path: &str, offset: u64, bytes: u64, micros: u128, extra: &str) {
     if std::env::var_os("TBX_TRACE_IO").is_none() {
         return;
@@ -32,7 +27,6 @@ fn trace_io(kind: &str, path: &str, offset: u64, bytes: u64, micros: u128, extra
     );
 }
 
-/// 平文パスごとの dlink とサイズ。
 struct DlinkEntry {
     dlink: String,
     size: u64,
@@ -44,26 +38,18 @@ struct CacheEntry {
     fetched: Instant,
 }
 
-/// 1 回分の容量情報。
 #[derive(Debug, Clone, Copy)]
 pub struct VolumeUsage {
-    /// 総容量（バイト）。
     pub total: u64,
-    /// 残量（バイト）。
     pub free: u64,
 }
 
-/// TeraBox を `RemoteFs` として使うアダプタ。
 pub struct TeraBoxFs {
     api: ApiClient,
     cache: Mutex<HashMap<String, CacheEntry>>,
-    /// 容量の短期キャッシュ。`None` は「まだ取れていない」。
     quota: Mutex<Option<(VolumeUsage, Instant)>>,
-    /// dlink のキャッシュ（平文パス -> 署名付き URL）。
     dlinks: Mutex<HashMap<String, DlinkEntry>>,
-    /// 読み出し用の HTTP クライアント（1 個を使い回す）。
     downloader: Downloader,
-    /// 書き込みで使う分割サイズ。
     part_size: u64,
 }
 
@@ -72,7 +58,6 @@ impl TeraBoxFs {
         Self::with_part_size(api, session, 4 * 1024 * 1024)
     }
 
-    /// 分割サイズを指定して作る。
     pub fn with_part_size(api: ApiClient, session: Session, part_size: u64) -> Self {
         let downloader = Downloader::new(&session).expect("ダウンロード用クライアントを作れませんでした");
         Self {
@@ -85,7 +70,6 @@ impl TeraBoxFs {
         }
     }
 
-    /// dlink を取り出す（キャッシュ経由）。サイズが変わっていたら取り直す。
     async fn dlink_for(&self, path: &str, size: u64) -> Result<String, TbxError> {
         {
             let cache = self.dlinks.lock().unwrap_or_else(|e| e.into_inner());
@@ -113,13 +97,12 @@ impl TeraBoxFs {
         Ok(dlink)
     }
 
-    /// キャッシュした dlink を捨てる（403 のとき）。
     fn forget_dlink(&self, path: &str) {
         let mut cache = self.dlinks.lock().unwrap_or_else(|e| e.into_inner());
         cache.remove(path);
     }
 
-    /// サーバの容量と残量を返す。取れなければ `None`（推測値で埋めない）。
+/// サーバの容量と残量。取得できなければ `None`（推測値で埋めない）。
     pub async fn usage(&self) -> Option<VolumeUsage> {
         {
             let guard = self.quota.lock().unwrap_or_else(|e| e.into_inner());
@@ -146,13 +129,11 @@ impl TeraBoxFs {
         Some(usage)
     }
 
-    /// 容量キャッシュを捨てる（書き込み・削除の後に呼ぶ）。
     pub fn invalidate_usage(&self) {
         let mut guard = self.quota.lock().unwrap_or_else(|e| e.into_inner());
         *guard = None;
     }
 
-    /// ディレクトリ一覧を取得する（キャッシュ経由）。
     async fn entries(&self, dir: &str) -> Result<Vec<FsEntry>, TbxError> {
         let key = normalize_path(dir);
         {
@@ -178,7 +159,6 @@ impl TeraBoxFs {
         Ok(entries)
     }
 
-    /// パス 1 件のエントリを探す。
     async fn find(&self, path: &str) -> Result<Option<FsEntry>, TbxError> {
         let p = normalize_path(path);
         if p == "/" {
@@ -232,8 +212,7 @@ impl RemoteFs for TeraBoxFs {
             return Err(TbxError::Other(format!("{path} はフォルダです")));
         }
 
-        // 終端を超える要求は空を返す。dlink サーバは範囲外に HTTP 400 を返し、
-        // WinFsp は EOF 確認のため size ちょうどの offset で read を投げる。
+// 終端を超える要求は空を返す（dlink サーバは範囲外に HTTP 400 を返すため）。
         if offset >= meta.size {
             return Ok(Vec::new());
         }
@@ -259,7 +238,7 @@ impl RemoteFs for TeraBoxFs {
                 Ok(data)
             }
             Err(e) => {
-                // dlink は失効し得る。403（errno -6）なら 1 回だけ取り直す。
+// dlink は失効し得る。403（errno -6）なら 1 回だけ取り直す。
                 if matches!(&e, TbxError::Api(err) if err.errno == -6) {
                     self.forget_dlink(&meta.path);
                     let dlink = self.dlink_for(&meta.path, meta.size).await?;
@@ -277,10 +256,9 @@ impl RemoteFs for TeraBoxFs {
     async fn write(&self, path: &str, data: &[u8]) -> Result<(), TbxError> {
         let normalized = normalize_path(path);
 
-        // `/api/create` は同名パスを上書きせず別名で作るため、先に消す。
+// `/api/create` は同名を上書きせず別名で作るため、先に削除して反映を待つ。
         if self.find(&normalized).await?.is_some() {
             self.api.delete(&[normalized.clone()]).await?;
-            // 削除の反映を待つ。直後に create すると別名が付くことがある。
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         }
 
@@ -299,7 +277,6 @@ impl RemoteFs for TeraBoxFs {
             .await
             .map(|_| ())
             .map_err(|e| TbxError::Other(e.to_string()));
-        // 書いた後は親ディレクトリのキャッシュと容量を捨てる（削除・作成と同じ理由）。
         self.invalidate(&parent_path(&normalized));
         self.invalidate_usage();
         result
@@ -307,7 +284,6 @@ impl RemoteFs for TeraBoxFs {
 
     async fn delete(&self, path: &str) -> Result<(), TbxError> {
         let result = self.api.delete(&[normalize_path(path)]).await.map(|_| ());
-        // 削除後は親の一覧キャッシュを捨てる（消した項目が TTL 秒残るのを防ぐ）。
         self.invalidate(&parent_path(path));
         self.invalidate_usage();
         result
@@ -320,7 +296,6 @@ impl RemoteFs for TeraBoxFs {
             return Ok(());
         }
 
-        // 名前変更と移動は API が用意している（フォルダも動く）。
         let from_parent = parent_path(&from_n);
         let to_parent = parent_path(&to_n);
         let to_name = base_name(&to_n);
@@ -334,7 +309,6 @@ impl RemoteFs for TeraBoxFs {
                 .map(|_| ())
         };
 
-        // 成功しても失敗しても一覧キャッシュは捨てる（片方だけ古いまま残さない）。
         self.invalidate(&from_parent);
         self.invalidate(&to_parent);
         result.map_err(|e| TbxError::Other(e.to_string()))
@@ -348,7 +322,6 @@ impl RemoteFs for TeraBoxFs {
     }
 }
 
-/// 一覧キャッシュを明示的に捨てる（アップロード後など）。
 impl TeraBoxFs {
     pub fn invalidate(&self, dir: &str) {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());

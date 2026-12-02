@@ -1,24 +1,18 @@
-//! 初期化ページ（`https://www.terabox.com/main`）からセッション用トークンを取り出す。
-//!
-//! HTML 中の `var templateData = {...};` と `decodeURIComponent(...)` 内の `fn("<hex>")` の 2 点に依存する。
-//! 見つからなければ推測で埋めずに `BootstrapFieldMissing` を返す。
+//! 初期化ページからセッション用トークンを取り出す。見つからなければ `BootstrapFieldMissing` を返す。
 
 use crate::error::{ApiError, TbxError};
 use crate::percent;
 use serde::{Deserialize, Serialize};
 
-/// `/main` から取得した起動情報。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Bootstrap {
     /// 書き込み系 API に必要。未ログインでは空。
     pub bdstoken: Option<String>,
     /// 読み取り系 API の `jsToken`。
     pub js_token: Option<String>,
-    /// 端末識別用。
     pub pcf_token: Option<String>,
     /// 未ログインでは 0。
     pub uk: Option<String>,
-    /// `uk` が 0 以外、かつ bdstoken が空でない。
     pub logged_in: bool,
 }
 
@@ -63,7 +57,6 @@ impl Bootstrap {
         })
     }
 
-    /// 未ログインを表す業務エラーを作る。
     pub fn require_login(&self) -> Result<(), TbxError> {
         if self.logged_in {
             Ok(())
@@ -78,7 +71,6 @@ impl Bootstrap {
     }
 }
 
-/// `var templateData = { ... };` を取り出して JSON として読む。
 fn parse_template_data(html: &str) -> Option<serde_json::Value> {
     const NEEDLE: &str = "var templateData";
     let start = html.find(NEEDLE)?;
@@ -121,7 +113,6 @@ fn parse_template_data(html: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&body[..end]).ok()
 }
 
-/// `decodeURIComponent(...)` の中の `fn("<hex>")` を拾う。
 fn parse_js_token(html: &str) -> Option<String> {
     const NEEDLE: &str = "decodeURIComponent";
     let mut search_from = 0usize;

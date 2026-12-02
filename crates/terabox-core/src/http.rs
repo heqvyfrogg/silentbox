@@ -1,7 +1,4 @@
 //! HTTP クライアント構築と TLS / CA・プロキシ環境の診断。
-//!
-//! `rustls-native-certs` は Windows / macOS で OS ストアしか見ないので、全 OS で `SSL_CERT_FILE` を
-//! 効かせるため PEM バンドルを明示的に追加登録する。
 
 use std::path::Path;
 
@@ -70,7 +67,6 @@ pub fn inspect_ca_env() -> CaEnvReport {
     inspect_ca_env_with(cert_file.as_deref(), cert_dir.as_deref())
 }
 
-/// テスト用。
 pub fn inspect_ca_env_with(cert_file: Option<&str>, cert_dir: Option<&str>) -> CaEnvReport {
     let mut custom_cert_count = 0usize;
     let mut errors: Vec<String> = Vec::new();
@@ -139,8 +135,7 @@ pub fn inspect_proxy_env() -> Vec<(String, String)> {
     out
 }
 
-/// ログや診断出力に資格情報を残さないための単一境界。パスワードに `@` や `:` が入っていても、
-/// authority 内の最後の `@` より前をすべて伏せる。
+/// 資格情報を伏せる。authority 内の最後の `@` より前をすべて伏せる。
 pub fn mask_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
     let (prefix, rest) = match trimmed.find("://") {
@@ -148,7 +143,6 @@ pub fn mask_proxy_url(raw: &str) -> String {
         None => ("", trimmed),
     };
 
-    // authority の終端（`/`, `?`, `#` の最初）。
     let auth_end = rest
         .find(['/', '?', '#'])
         .unwrap_or(rest.len());

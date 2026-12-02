@@ -1,24 +1,11 @@
-//! PC 起動時の自動マウント登録（Windows は HKCU Run、Linux は systemd --user）。
-//! 既定は無効で、disable は自分が書いた登録だけを消す。
-
 use std::path::PathBuf;
 
 const ENTRY_NAME: &str = "silentbox";
 
-/// 切り離し起動用ランチャーの名前（Windows）。
-///
-/// `tbx` はコンソールアプリなので、`Run` キーから直接起動すると `conhost.exe`
-/// がコンソールウィンドウを表示する。そのウィンドウを閉じると `tbx` も終わり、
-/// マウントが外れる（実測）。GUI サブシステムのランチャーを挟むと、コンソールが
-/// 作られず、ウィンドウを閉じる操作も無くなる。
+/// `tbx` はコンソールアプリで、Run キーから直接起動すると conhost のウィンドウを閉じた時に終了するため、GUI サブシステムのランチャーを挟む。
 #[cfg(windows)]
 const LAUNCHER_NAME: &str = "tbxlaunch.exe";
 
-/// 登録する実行ファイルを決める（Windows はランチャーがあればランチャー）。
-///
-/// ランチャーが無い環境（旧版からのアップグレード中途など）では `tbx` を
-/// 直接登録する。呼び出し側が登録内容を表示するので、利用者はどちらが
-/// 登録されたかを確認できる。
 fn autostart_exe(exe: std::path::PathBuf) -> std::path::PathBuf {
     #[cfg(windows)]
     {
@@ -40,7 +27,6 @@ pub enum State {
 }
 
 impl State {
-    /// 有効か。
     #[allow(dead_code)]
     pub fn is_enabled(&self) -> bool {
         matches!(self, State::Enabled { .. })
@@ -56,11 +42,6 @@ pub fn default_target() -> String {
     }
 }
 
-/// 登録するコマンド列（実行ファイルの絶対パス + `mount <target>`）。
-///
-/// `crypt` が真なら `--crypt` を付ける。暗号化して運用している利用者は、
-/// 再起動後も暗号化したままマウントされてほしい（平文で生えてしまうと
-/// 意図と違う）。
 fn command_line(exe: &std::path::Path, target: &str, crypt: bool) -> String {
     if crypt {
         format!("\"{}\" mount {} --crypt", exe.display(), target)
@@ -68,8 +49,6 @@ fn command_line(exe: &std::path::Path, target: &str, crypt: bool) -> String {
         format!("\"{}\" mount {}", exe.display(), target)
     }
 }
-
-// ---- Windows ----
 
 #[cfg(windows)]
 fn run_key() -> std::io::Result<winreg::RegKey> {
@@ -82,22 +61,18 @@ fn run_key() -> std::io::Result<winreg::RegKey> {
         .map_err(|e| std::io::Error::from_raw_os_error(e.raw_os_error().unwrap_or(0)))
 }
 
-/// 現在の状態を読む。
 pub fn status() -> State {
     #[cfg(windows)]
     {
         let key = match run_key() {
             Ok(k) => k,
-            // Run キー自体が無い環境は「未登録」として扱う。
             Err(e) if e.raw_os_error() == Some(2) => return State::Disabled,
             Err(e) => return State::Unknown(e.to_string()),
         };
 
         match key.get_value::<String, _>(ENTRY_NAME) {
             Ok(command) => State::Enabled { command },
-            // `winreg` は「値が無い」を OS エラー 2 で返す。`ErrorKind::NotFound`
-            // へは変換されないため、生の errno で判定する（実測: 変換すると
-            // 未登録を「確認できない」と誤報告した）。
+            // winreg は「値が無い」を OS エラー 2 で返し ErrorKind::NotFound へ変換されないため、生の errno で判定する。
             Err(e) if e.raw_os_error() == Some(2) => State::Disabled,
             Err(e) => State::Unknown(e.to_string()),
         }
@@ -127,15 +102,7 @@ pub fn status() -> State {
     }
 }
 
-// ---- Linux（systemd --user） ----
-
-/// ユニットの置き場所。
-///
-/// `XDG_CONFIG_HOME` を読むが、**`systemd --user` は起動時に読んだ値を
-/// 固定して持つ**。プロセスごとに `XDG_CONFIG_HOME` を変えて実行しても、
-/// 既に動いている systemd はその場所を見ない（実測: `daemon-reload` 後も
-/// `Unit silentbox.service does not exist`）。そのため、独自の値を渡された
-/// 場合は「systemd からは見えないかもしれない」と警告する。
+/// systemd --user は起動時に読んだ XDG_CONFIG_HOME を固定するため、独自の値ではこのユニットを認識しないことがある。
 #[cfg(not(windows))]
 fn unit_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -144,7 +111,6 @@ fn unit_path() -> Option<PathBuf> {
     Some(base.join("systemd/user/silentbox.service"))
 }
 
-/// 独自の `XDG_CONFIG_HOME` を使っているか（systemd が見落とす可能性の判定）。
 #[cfg(not(windows))]
 fn uses_custom_config_home() -> bool {
     std::env::var_os("XDG_CONFIG_HOME").is_some()
@@ -152,8 +118,6 @@ fn uses_custom_config_home() -> bool {
 
 #[cfg(not(windows))]
 fn unit_text(exe: &std::path::Path, target: &str, crypt: bool) -> String {
-    // `Type=simple` で常駐させ、落ちたら 5 秒後に再起動する。無限再起動で
-    // ログを埋めないよう `StartLimitBurst` を切る。
     format!(
         "[Unit]\n\
          Description=silentbox (tbx) mount\n\
@@ -175,9 +139,6 @@ fn unit_text(exe: &std::path::Path, target: &str, crypt: bool) -> String {
     )
 }
 
-// ---- 公開 API ----
-
-/// 自動実行を登録する。既存の登録は上書きする（自分が書いたものだけ）。
 pub fn enable(target: &str, crypt: bool) -> Result<String, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("実行ファイルの位置を特定できません: {e}"))?;
@@ -201,15 +162,11 @@ pub fn enable(target: &str, crypt: bool) -> Result<String, String> {
         let text = unit_text(&exe, target, crypt);
         std::fs::write(&path, &text).map_err(|e| format!("{} へ書けません: {e}", path.display()))?;
 
-        // 新しく書いたユニットは systemd にまだ見えていない。`daemon-reload`
-        // を先に実行しないと `enable` が「Unit does not exist」で失敗する
-        // （実測）。
+        // 新しく書いたユニットは daemon-reload するまで systemctl enable から見えない。
         let _ = std::process::Command::new("systemctl")
             .args(["--user", "daemon-reload"])
             .output();
 
-        // 有効化は systemctl が要る。失敗しても登録自体は残るので、
-        // 呼び出し側が「有効化コマンド」を表示できるようにメッセージを返す。
         if uses_custom_config_home() {
             eprintln!(
                 "注意: 独自の XDG_CONFIG_HOME を設定しています。systemd --user は起動時の値を使うため、この場所のユニットを認識しない可能性があります。"
@@ -235,7 +192,6 @@ pub fn enable(target: &str, crypt: bool) -> Result<String, String> {
     }
 }
 
-/// 自動実行の登録を外す。
 pub fn disable() -> Result<bool, String> {
     #[cfg(windows)]
     {

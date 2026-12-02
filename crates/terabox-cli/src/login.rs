@@ -1,6 +1,3 @@
-//! QR コードと ndus 貼り付けによるログイン。
-//! 非対話環境では --paste 系や TBX_NDUS で ndus を渡す。
-
 use std::time::Duration;
 
 use terabox_core::bootstrap::Bootstrap;
@@ -9,16 +6,9 @@ use terabox_core::{Session, DEFAULT_UA};
 
 pub const LOGIN_URL: &str = "https://www.terabox.com/main";
 
-/// QR ログインのポーリング上限回数。
-///
-/// `poll()` 1 回はサーバが約 25 秒ホールドするため、12 回で約 5 分。
-/// 承認されないまま端末を占有しないよう、明示的に打ち切る。
+/// poll() 1 回はサーバが約 25 秒ホールドするため、12 回で約 5 分。端末を占有しないよう打ち切る。
 pub const QR_MAX_POLLS: usize = 12;
 
-/// QR を表示して承認を待ち、`ndus` が返ったらセッションを組み立てる。
-///
-/// `--json` のときは標準出力を機械可読なまま保つため、QR と案内は
-/// 標準エラーへ出す。
 pub async fn login_with_qr(json: bool) -> Result<Session, String> {
     let (mut qr, ticket) = QrLogin::start()
         .await
@@ -43,7 +33,6 @@ pub async fn login_with_qr(json: bool) -> Result<Session, String> {
         {
             PollOutcome::Waiting => {}
             PollOutcome::Scanned { .. } => {
-                // 承認待ちの間も同じ状態が返る。案内は 1 回だけ出す。
                 if !scanned_notified {
                     emit(json, "読み取りを検出しました。スマホで承認してください。");
                     scanned_notified = true;
@@ -86,7 +75,6 @@ pub async fn probe_qr_login_api(base_url: &str) -> Result<(), String> {
         return Err(format!("{url} が HTTP {} を返しました", status.as_u16()));
     }
 
-    // `Set-Cookie` はブラウザ相当の Cookie 管理をせず、ヘッダから直接見る。
     let has_browserid = resp
         .headers()
         .get_all(reqwest::header::SET_COOKIE)
@@ -141,7 +129,6 @@ fn emit(json: bool, text: &str) {
     }
 }
 
-/// Cookie から `/main` を取得してトークンを取り出す。
 pub async fn fetch_bootstrap(ndus: &str, user_agent: &str) -> Result<Bootstrap, String> {
     let client = terabox_core::http::client_builder()
         .map_err(|e| format!("HTTP クライアントを作れませんでした: {e}"))?
@@ -169,21 +156,18 @@ pub async fn fetch_bootstrap(ndus: &str, user_agent: &str) -> Result<Bootstrap, 
     Bootstrap::parse(&body).map_err(|e| e.to_string())
 }
 
-/// ndus=<value> や Cookie ヘッダ形式も受け付ける。エラー文に生の値は出さない。
 pub fn normalize_ndus_input(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err("ndus が空です".into());
     }
 
-    // `Cookie: ...` の接頭辞があれば外す。
     let body = trimmed
         .strip_prefix("Cookie:")
         .or_else(|| trimmed.strip_prefix("cookie:"))
         .map(str::trim)
         .unwrap_or(trimmed);
 
-    // `;` 区切りの Cookie 列または `ndus=...` なら該当の値を抜く。
     let extracted = if body.contains('=') {
         let mut found = None;
         for part in body.split(';') {
@@ -223,10 +207,7 @@ pub async fn login_with_paste(ndus: String, js_token: Option<String>) -> Result<
         }
     }
     if !bootstrap.logged_in {
-        // 失敗の理由を推測で埋めない。取れた事実だけを出す。
-        // `bdstoken` は未ログインでも 32 文字の値が返る（実測）ため、
-        // ログイン判定の決め手は `uk`。加えてサーバ自身の判定
-        // （`/api/list` の errno）を添える。
+        // bdstoken は未ログインでも 32 文字の値が返るため、ログイン判定の決め手は uk。
         let uk = bootstrap.uk.as_deref().unwrap_or("(なし)");
         let server_note = probe_login_state(&ndus).await;
         return Err(format!(
@@ -242,10 +223,6 @@ pub async fn login_with_paste(ndus: String, js_token: Option<String>) -> Result<
         .ok_or_else(|| "セッションを組み立てられませんでした（jsToken が取得できません）".to_string())
 }
 
-/// 与えた `ndus` で `/api/list` を 1 回だけ叩き、サーバ自身の判定を返す。
-///
-/// 失敗の理由を推測ではなくサーバの応答（errno と文言）で示すための補助。
-/// 生の Cookie 値は文言に含めない。
 async fn probe_login_state(ndus: &str) -> String {
     let client = match terabox_core::http::client_builder() {
         Ok(b) => match b.timeout(Duration::from_secs(20)).build() {
@@ -296,31 +273,16 @@ async fn probe_login_state(ndus: &str) -> String {
     }
 }
 
-/// メールアドレスとパスワードでログインする。
-///
-/// 公開鍵の復号・`prand` の計算・パスワードの RSA 暗号化までは実装済み。
-/// `passport/login` が Captcha を要求した場合は、その旨と errno を返す
-/// （Captcha の突破は実装しない）。
-/// パスワードログインの試行回数。Captcha のチケットが弾かれた場合に備える。
 const MAX_LOGIN_ATTEMPTS: usize = 6;
 
 pub async fn login_with_password(email: &str, password: &str) -> Result<Session, String> {
     use terabox_core::password_login::{self, LoginOutcome};
 
-    // 進捗を標準エラーへ出す。Captcha の試行は数秒かかり、無言だと
-    // 「固まった」と誤解される（実測で 6 回試行に 10 秒以上かかる）。
     eprintln!("ログインを試行します（最大 {MAX_LOGIN_ATTEMPTS} 回・Captcha が必要な場合があります）");
 
-    // Captcha は「ブラウザセッションを指定しない」発行にする。browserid を
-    // Cookie に載せると Captcha 側がそのセッションに結び付き、ログインの
-    // 送信と噛み合わない（実測: 通る確率が大きく下がる）。
-    //
-    // チケットが弾かれる（460030 が返る）ことがあるため、最大 6 回まで
-    // 新しく解き直して再送する。実測では 1 回目で弾かれても後で通る。
+    // Captcha は browserid を付けずに発行する（付けるとログイン送信と噛み合わない）。試行ごとに prepare をやり直す。
     let mut last_captcha_error: Option<String> = None;
     for attempt in 1..=MAX_LOGIN_ATTEMPTS {
-        // 試行ごとに prepare をやり直す。同じ browserid で login を繰り返すと
-        // 2 回目以降が Captcha 連鎖に入り、新しいチケットでも弾かれる（実測）。
         let (mut request, key) = password_login::prepare(email)
             .await
             .map_err(|e| format!("ログインの準備に失敗しました: {e}"))?;
@@ -335,9 +297,7 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<Session,
             request.random,
         );
 
-        // まずチケットなしで送る。実測では 4 回に 1 回は門が開かずそのまま
-        // アカウント照合まで進む（errno 44）。門が出たときだけ Captcha を解く。
-        // 解いたチケットは 5 割前後で受理されるので、1 試行で 2 手使う。
+        // まずチケットなしで送り、Captcha を要求されたときだけ解く（1 試行で 2 手使う）。
         let first = password_login::submit(&request)
             .await
             .map_err(|e| format!("ログイン要求を送れませんでした: {e}"))?;
@@ -365,7 +325,6 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<Session,
             LoginOutcome::Failed { errno, message } => {
                 return Err(describe_failure(errno, &message))
             }
-            // チケットが弾かれた。新しいセッションでやり直す。
             LoginOutcome::CaptchaRequired { .. } if attempt < MAX_LOGIN_ATTEMPTS => continue,
             LoginOutcome::CaptchaRequired { errno, message } => {
                 return Err(format!(
@@ -380,10 +339,6 @@ pub async fn login_with_password(email: &str, password: &str) -> Result<Session,
     }))
 }
 
-/// ログイン失敗の `errno` を日本語の説明に変える。
-///
-/// 既知の値は `describe_login_errno` の表から引き、生の `errno` と
-/// サーバの文言も併記する（調査のとき生の値が要るため）。
 fn describe_failure(errno: i64, message: &str) -> String {
     use terabox_core::password_login::describe_login_errno;
     let extra = if message.is_empty() {

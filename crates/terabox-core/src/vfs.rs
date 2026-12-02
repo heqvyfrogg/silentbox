@@ -1,6 +1,4 @@
-//! リモートファイルシステムの抽象。WinFsp と WebDAV はこのトレイト越しに同じ API を叩く。
-//!
-//! パス規約: `/` 始まり・`/` 区切り。ルートは `/`。
+//! リモートファイルシステムの抽象。パスは `/` 始まり、ルートは `/`。
 
 use async_trait::async_trait;
 
@@ -29,7 +27,6 @@ impl RemoteMeta {
     }
 }
 
-/// リモート FS 操作。
 #[async_trait]
 pub trait RemoteFs: Send + Sync {
     async fn read_dir(&self, path: &str) -> Result<Vec<FsEntry>, TbxError>;
@@ -52,7 +49,6 @@ pub trait RemoteFs: Send + Sync {
     async fn create_dir(&self, path: &str) -> Result<(), TbxError>;
 }
 
-/// 両バックエンドが `Arc<dyn RemoteFs>` を共有するので、参照カウント越しの委譲を用意する。
 #[async_trait]
 impl<T: RemoteFs + ?Sized> RemoteFs for std::sync::Arc<T> {
     async fn read_dir(&self, path: &str) -> Result<Vec<FsEntry>, TbxError> {

@@ -16,14 +16,11 @@ pub struct Config {
     pub download_dir: PathBuf,
     /// 先頭から存在確認する。
     pub players: Vec<String>,
-    /// マウントの読み出しキャッシュ用（MiB）。
     pub cache_limit_mib: u64,
-    /// 通常は変更しない。
     pub base_url: String,
     /// 送信は `flush` / `cleanup` で 1 回だけ。ここで送るのは上限の 8 倍を超えたときだけ（メモリ保護）。0 で無効。
     #[serde(default = "default_write_buffer_mib")]
     pub write_buffer_mib: u64,
-    /// WinFsp のホストスレッドと FUSE のイベントループスレッドに使う。
     #[serde(default = "default_mount_threads")]
     pub mount_threads: u16,
 }
@@ -62,7 +59,6 @@ impl Config {
         let text = std::fs::read_to_string(&path)?;
         let mut cfg: Config = toml::from_str(&text)
             .map_err(|e| crate::TbxError::Other(format!("設定 {} の解釈に失敗しました: {e}", path.display())))?;
-        // 空文字や 0 は既定へ戻す（壊れた設定で起動不能にしない）。
         if cfg.user_agent.trim().is_empty() {
             cfg.user_agent = crate::DEFAULT_UA.to_string();
         }
