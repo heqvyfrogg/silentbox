@@ -1,6 +1,6 @@
 # tbx
 
-TeraBox のCLIクライアント。単一バイナリで TUI と OS ネイティブのマウントも提供する。
+TeraBox のCLIクライアント。単一バイナリで OS ネイティブのマウントも提供する。
 
 ## インストール
 
@@ -46,7 +46,7 @@ tbx crypt status|setup|disable
 tbx autostart enable|disable|status
 tbx transfers [--forget <id>...]
 tbx transfers --clear --yes
-tbx tui | tbx doctor
+tbx doctor
 ```
 
 | 終了コード | 意味 |

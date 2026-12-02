@@ -14,7 +14,6 @@ path = "src/main.rs"
 
 [dependencies]
 terabox-core.workspace = true
-terabox-tui.workspace = true
 terabox-mount.workspace = true
 
 anyhow.workspace = true

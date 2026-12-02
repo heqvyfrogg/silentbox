@@ -1,4 +1,4 @@
-//! TeraBox プロトコルクライアントの中核。OS 固有 API と TUI に依存しない。
+//! TeraBox プロトコルクライアントの中核。OS 固有 API に依存しない。
 
 pub mod api;
 pub mod bootstrap;

@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "crates/terabox-core",
     "crates/terabox-cli",
-    "crates/terabox-tui",
     "crates/terabox-mount",
     "crates/terabox-launch",
 ]
@@ -18,7 +17,6 @@ description = "TeraBox のCLIクライアント"
 
 [workspace.dependencies]
 terabox-core = { path = "crates/terabox-core" }
-terabox-tui = { path = "crates/terabox-tui" }
 terabox-mount = { path = "crates/terabox-mount" }
 
 anyhow = "1"

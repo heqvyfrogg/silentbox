@@ -231,8 +231,6 @@ enum Command {
         #[arg(long)]
         delete_source: bool,
     },
-    /// 対話画面（TUI）を開く。
-    Tui,
     /// 環境と接続を診断する。
     Doctor,
     /// 未完了の転送を表示する（`--forget` / `--clear` で記録を捨てられる）。
@@ -512,7 +510,6 @@ async fn run_inner(cli: Cli) -> Result<()> {
             apply,
             delete_source,
         } => cmd_crypt_migrate(&path, apply, delete_source, json).await,
-        Command::Tui => cmd_tui().await,
         Command::Doctor => cmd_doctor(json).await,
         Command::Transfers { forget, clear, yes } => {
             cmd_transfers(json, &forget, clear, yes)
@@ -2631,11 +2628,6 @@ async fn cmd_crypt_migrate(
         }
         Ok(())
     }
-}
-
-async fn cmd_tui() -> Result<()> {
-    let client = api().await?;
-    terabox_tui::run(client).await.map_err(|e| anyhow!(e))
 }
 
 fn cmd_transfers(json: bool, forget: &[i64], clear: bool, yes: bool) -> Result<()> {
