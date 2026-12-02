@@ -110,7 +110,7 @@ jobs:
           # BOM の次は必ず `;`（コメント）で始まる。先頭の `; ` が欠けると
           # NSIS は 1 行目を命令として解釈し、`Invalid command` で止まる
           # （2026-12-02 の CI で実際に落ちた）。
-          head -c 6 install/installer.nsi | xxd | grep -q "efbb bf3b20" \
+          head -c 6 install/installer.nsi | xxd -p | grep -q "efbbbf3b20" \
             || { echo "installer.nsi の 1 行目がコメント（;）で始まっていません" >&2; exit 1; }
           # 補助の PowerShell も BOM が無いと Windows PowerShell 5.1 が ANSI として
           # 読み、日本語コメントで構文が壊れる（実測）。
