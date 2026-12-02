@@ -38,12 +38,13 @@ tbx get <path> [-o <dir>] [--name <file>] [--jobs <n>] [--conn <1-32>] [--restar
 tbx put <local> [--remote <dir>] [--name <file>]
 tbx mkdir <path> | tbx rm <path>... | tbx mv <from> <to> | tbx cp <from> <to>
 tbx trash list|restore|delete|clear [<id>...] [--yes]
-tbx share <url> [--save] [-d <dir>]
+tbx share <url> [--save] [--dest <dir>]
 tbx play <path>
 tbx mount <target> [--mode auto|winfsp|fuse|webdav] [--port <n>] [--crypt]
 tbx crypt status|setup|disable
 tbx autostart enable|disable|status
-tbx transfers [--forget <id>...] [--clear --yes]
+tbx transfers [--forget <id>...]
+tbx transfers --clear --yes
 tbx tui | tbx doctor
 ```
 
@@ -71,14 +72,22 @@ tbx tui | tbx doctor
 | セッション | OS の資格情報ストア（`account:<名前>`） | 同左（使えなければ `secrets/<名前>.json`） |
 | 転送台帳 | `state-<名前>.db` | 同左 |
 
-`--home <dir>` または環境変数 `TBX_HOME` で場所を丸ごと差し替えられる。
-アカウント名は英数字・`_`・`-` の 32 文字まで。解決順は `--account` > `TBX_ACCOUNT` >
-索引の既定 > `default`。
+`--home <dir>` で作業ディレクトリを丸ごと差し替えられる。アカウント名は英数字・`_`・`-`
+の 32 文字まで。解決順は `--account` > `TBX_ACCOUNT` > 索引の既定 > `default`。
+
+| 環境変数 | 対応フラグ | 用途 |
+| --- | --- | --- |
+| `TBX_HOME` | `--home` | 設定・状態・台帳の置き場所を差し替える |
+| `TBX_ACCOUNT` | `--account` | 使うアカウントの既定を決める |
+| `TBX_STORE` | `--store` | `auto` / `keyring` / `file` の保存先を選ぶ |
+| `TBX_NDUS` | `--ndus-stdin` / `--ndus-file` | 非対話ログイン用のセッション値を渡す |
+| `TBX_JS_TOKEN` | `--ndus-stdin` / `--ndus-file` | 同上（`jsToken` を明示する場合） |
+| `SSL_CERT_FILE` / `SSL_CERT_DIR` | なし | カスタム CA を指定する |
+| `TBX_LAUNCHER_LOG` | なし | 自動起動ランチャーの記録先を変える |
+| `TBX_TRACE_IO` / `TBX_WINFSP_TRACE` | なし | マウントの入出力・DLL 解決の診断ログを出す |
 
 資格情報ストアが使えない環境（ヘッドレス Linux / musl ビルド）では `secrets/<名前>.json`
 へ 0600 で保存し、保存先と理由を表示する。`--store file` で明示、`--store keyring` で強制できる。
-ターミナルが無い環境では `TBX_NDUS` / `TBX_JS_TOKEN` / `--ndus-file` で非対話に取り込める。
-カスタム CA は `SSL_CERT_FILE`（または `SSL_CERT_DIR`）で指定する。
 
 `tbx mount --crypt` は保存先に暗号文だけを置き、手元では平文として扱える。rclone crypt
 互換で、同じパスワードと salt があれば rclone でも復号できる。パスワードを失うと復号できない。
