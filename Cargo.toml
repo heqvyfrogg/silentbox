@@ -14,7 +14,7 @@ edition = "2021"
 rust-version = "1.90"
 license = "AGPL-3.0-only"
 authors = ["tbx contributors"]
-description = "Unofficial native TeraBox client (CLI, TUI, Windows mount)"
+description = "TeraBox のCLIクライアント"
 
 [workspace.dependencies]
 terabox-core = { path = "crates/terabox-core" }
