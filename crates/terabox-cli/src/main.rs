@@ -63,7 +63,7 @@ enum Command {
         /// `ndus` Cookie を指定ファイルから非対話で読み込む。
         #[arg(long, conflicts_with = "ndus_stdin")]
         ndus_file: Option<PathBuf>,
-        /// メールアドレス + パスワードでログインする（Captcha 要求時はエラーで止まる）。
+        /// メールアドレス + パスワードでログインする（Captcha は自動で解く）。
         #[arg(long, conflicts_with_all = ["paste", "ndus_stdin", "ndus_file"])]
         email: Option<String>,
         /// `--email` のパスワードを標準入力から読む（履歴・引数に残さない）。
