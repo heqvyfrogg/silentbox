@@ -59,3 +59,7 @@ winfsp-backend = ["terabox-mount/winfsp-backend"]
 fuse-backend = ["terabox-mount/fuse-backend"]
 # rclone crypt 互換の暗号化マウント。既定では含めない。
 crypt = ["terabox-core/crypt", "terabox-mount/crypt"]
+
+[[example]]
+name = "crypt_check"
+required-features = ["crypt"]

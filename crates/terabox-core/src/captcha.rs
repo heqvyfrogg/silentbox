@@ -1230,7 +1230,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn ranked_by_ncc_prefers_the_tile_like_patch() {
         // tile と同じ模様の暗い矩形が NCC の上位に来ること。
         let mut tile = Image {
@@ -1285,6 +1284,7 @@ mod tests {
         assert!(ncc > 0.5, "NCC が低い: {ncc}");
     }
 
+    #[test]
     fn dark_low_sat_detection() {
         assert!(is_hole_color([40, 45, 50], 60, 120));
         assert!(!is_hole_color([200, 210, 220], 60, 120));

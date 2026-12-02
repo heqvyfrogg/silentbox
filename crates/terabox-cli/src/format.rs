@@ -178,8 +178,6 @@ mod tests {
         assert_eq!(pad_display_right("1234567", 5), "1234567");
     }
 
-    use super::*;
-
     #[test]
     fn bytes_units() {
         assert_eq!(bytes(0), "0 B");
