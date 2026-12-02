@@ -3106,3 +3106,129 @@ mod tests {
         assert!(ensure_target_outside_source("/a", "/").is_ok());
         assert!(ensure_target_outside_source("/", "/x").is_ok());
     }
+
+    /// README の `tbx ...` 行から、プレースホルダを実値に置き換えた引数を返す。
+    ///
+    /// 行末の `# コメント`、任意指定を表す `[` `]`、`a|b|c` の選択肢を落として
+    /// 実際に clap へ渡せる形にする。`|` の後ろが `tbx` で始まる場合は別コマンド。
+    #[allow(dead_code)]
+    fn readme_commands(line: &str) -> Vec<String> {
+        let body = match line.find(" #") {
+            Some(i) => &line[..i],
+            None => line,
+        };
+        let mut segments = body.split('|').map(str::trim).filter(|s| s.starts_with("tbx "));
+        let mut out = Vec::new();
+        while let Some(segment) = segments.next() {
+            let mut args = String::new();
+            for token in segment.split_whitespace().skip(1) {
+                let cleaned: String = token.chars().filter(|c| *c != '[' && *c != ']').collect();
+                if cleaned.is_empty() {
+                    continue;
+                }
+                // `name|time|size` は選択肢なので先頭だけを採る。
+                let first = cleaned.split('|').next().unwrap_or(&cleaned);
+                let value = if let Some(inner) = first.strip_prefix('<') {
+                    // `<id>...` のように末尾へ `>` と `...` が付く形を落とす。
+                    let inner = inner.trim_end_matches('.').trim_end_matches('>');
+                    placeholder_value(inner)
+                } else {
+                    first
+                };
+                args.push(' ');
+                args.push_str(value);
+            }
+            out.push(args.trim().to_string());
+        }
+        out
+    }
+
+    #[allow(dead_code)]
+    fn placeholder_value(name: &str) -> &'static str {
+        match name {
+            "n" | "1-32" | "id" => "1",
+            "dir" => "out",
+            "file" => "file.bin",
+            "local" => "local.bin",
+            "name" => "name",
+            "url" => "https://www.terabox.com/s/1xxxx",
+            "target" => "T:",
+            "mode" => "webdav",
+            _ => "x",
+        }
+    }
+
+    #[test]
+    fn every_readme_command_parses_with_clap() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("README を読めません（{}）: {e}", path.display()));
+        let mut checked = 0usize;
+        let mut failures: Vec<String> = Vec::new();
+        for line in text.lines() {
+            for args in readme_commands(line) {
+                checked += 1;
+                let mut argv: Vec<String> = vec!["tbx".to_string()];
+                argv.extend(args.split_whitespace().map(str::to_string));
+                if let Err(e) = Cli::try_parse_from(&argv) {
+                    failures.push(format!("{args} => {e}"));
+                }
+            }
+        }
+        assert!(checked >= 20, "README のコマンド行が少なすぎます: {checked}");
+        assert!(failures.is_empty(), "README のコマンドが解析できません:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn every_readme_flag_exists_in_the_command_tree() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+        let text = std::fs::read_to_string(&path).expect("README を読めません");
+        let mut missing: Vec<String> = Vec::new();
+        for line in text.lines() {
+            for args in readme_commands(line) {
+                for token in args.split_whitespace() {
+                    if !token.starts_with("--") {
+                        continue;
+                    }
+                    let name = token.split('=').next().unwrap_or(token);
+                    if !flag_is_known(name) {
+                        missing.push(format!("{name} in {args}"));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "README に未知のフラグがあります:\n{}", missing.join("\n"));
+    }
+
+    /// 全サブコマンドを再帰的に走査して、そのフラグが存在するか確かめる。
+    #[allow(dead_code)]
+    fn flag_is_known(name: &str) -> bool {
+        fn walk(cmd: &clap::Command, name: &str) -> bool {
+            if cmd.get_arguments().any(|a| a.get_long() == Some(&name[2..])) {
+                return true;
+            }
+            cmd.get_subcommands().any(|s| walk(s, name))
+        }
+        walk(&<Cli as clap::CommandFactory>::command(), name)
+    }
+
+    /// すべてのサブコマンドに 1 行の説明があること（`--help` の空欄を防ぐ）。
+    #[test]
+    fn every_subcommand_has_a_description() {
+        fn walk(cmd: &clap::Command, path: &str, missing: &mut Vec<String>) {
+            for sub in cmd.get_subcommands() {
+                // clap が自動で足す `help` は対象外。
+                if sub.get_name() == "help" {
+                    continue;
+                }
+                let about = sub.get_about().map(|s| s.to_string()).unwrap_or_default();
+                if about.trim().is_empty() {
+                    missing.push(format!("{path}{}", sub.get_name()));
+                }
+                walk(sub, &format!("{path}{} ", sub.get_name()), missing);
+            }
+        }
+        let mut missing = Vec::new();
+        walk(&<Cli as clap::CommandFactory>::command(), "", &mut missing);
+        assert!(missing.is_empty(), "説明の無いサブコマンド: {missing:?}");
+    }
